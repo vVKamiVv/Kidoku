@@ -104,11 +104,24 @@ enum Command {
         #[arg(long, default_value = "english")]
         lang: String,
     },
+    /// Put the game's translation in one file, for another PC to install without a model
+    Share {
+        game: PathBuf,
+        /// the file to make, such as game.kidoku
+        file: PathBuf,
+    },
+    /// Install a translation shared from another PC
+    Install {
+        game: PathBuf,
+        /// the .kidoku file
+        file: PathBuf,
+    },
 }
 
 fn run(cli: Cli) -> vntl::R<()> {
     let picked = match &cli.command {
-        Command::Detect { game } | Command::Extract { game } | Command::Translate { game, .. } | Command::Write { game, .. } | Command::Fit { game, .. } | Command::Vndb { game, .. } => {
+        Command::Detect { game } | Command::Extract { game } | Command::Translate { game, .. } | Command::Write { game, .. } | Command::Fit { game, .. } | Command::Vndb { game, .. }
+        | Command::Share { game, .. } | Command::Install { game, .. } => {
             std::path::absolute(game).unwrap_or_else(|_| game.clone())
         }
         Command::Pull { model, url } => {
@@ -122,8 +135,11 @@ fn run(cli: Cli) -> vntl::R<()> {
     }
     let engine = detect(&game);
     println!("Engine: {engine}");
-    if let Command::Detect { .. } = cli.command {
-        return Ok(());
+    match &cli.command {
+        Command::Detect { .. } => return Ok(()),
+        Command::Share { file, .. } => return vntl::share::export(&game, file).map(|s| println!("{s}")),
+        Command::Install { file, .. } => return vntl::share::install(&game, file).map(|s| println!("{s}")),
+        _ => {}
     }
     if let Command::Vndb { query, .. } = &cli.command {
         let folder = game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -140,7 +156,7 @@ fn run(cli: Cli) -> vntl::R<()> {
     }
     let work = game.join("vntl_work");
     match cli.command {
-        Command::Detect { .. } | Command::Pull { .. } | Command::Vndb { .. } => {}
+        Command::Detect { .. } | Command::Pull { .. } | Command::Vndb { .. } | Command::Share { .. } | Command::Install { .. } => {}
         Command::Fit { image, url, vision_model, .. } => {
             let bytes = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
             println!("{}", vntl::fit::calibrate(&game, Some(&Server::new(&url, &vision_model, 0.0, 600)), &bytes)?);

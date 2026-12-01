@@ -5832,6 +5832,7 @@ dependencies = [
  "image",
  "indexmap",
  "lz4_flex",
+ "memmap2",
  "png",
  "rav1d",
  "regex",

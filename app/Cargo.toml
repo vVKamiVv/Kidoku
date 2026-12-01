@@ -20,6 +20,7 @@ regex = "1.13.1"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde-pickle = "1.2.0"
+memmap2 = "0.9.12"
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 slint = "1.18.1"
 texture2ddecoder = "0.1.2"

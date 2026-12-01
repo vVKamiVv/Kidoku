@@ -727,6 +727,57 @@ fn save_log(ui: &AppWindow) {
     });
 }
 
+/// Saves the game's translation in a `.kidoku` file (`out`), or installs one made on another PC.
+fn share_translation(ui: &AppWindow, out: bool) {
+    let Some(game) = game_folder(ui) else {
+        ui.set_status_text("Pick a game folder first.".into());
+        return;
+    };
+    let name = game.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let dialog = rfd::FileDialog::new().add_filter("Kidoku translation", &["kidoku"]);
+    let file = if out {
+        dialog.set_title("Share this game's translation").set_file_name(format!("{name}.kidoku")).save_file()
+    } else {
+        dialog.set_title("Install a shared translation").pick_file()
+    };
+    let Some(file) = file else { return };
+    if !out {
+        let answer = rfd::MessageDialog::new()
+            .set_title("Install shared translation")
+            .set_description(format!(
+                "Install the translation in {} into\n{}?\n\nIt only goes in if this is the same version of the game. \
+                 Remove translation takes it out again.\n\nInstall files only from people you trust: a translation can \
+                 change the game's program.",
+                file.file_name().unwrap_or_default().to_string_lossy(),
+                game.display()
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if answer != rfd::MessageDialogResult::Yes {
+            return;
+        }
+    }
+    let weak = ui.as_weak();
+    ui.set_running(true);
+    ui.set_status_text(if out { "Sharing the translation…" } else { "Installing the shared translation…" }.into());
+    std::thread::spawn(move || {
+        let result = if out { vntl::share::export(&game, &file) } else { vntl::share::install(&game, &file) };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_running(false);
+            match result {
+                Ok(said) => {
+                    append_log(&ui, &said);
+                    ui.set_status_text(if out { "Translation shared." } else { "Shared translation installed." }.into());
+                }
+                Err(e) => {
+                    append_log(&ui, &e);
+                    ui.set_status_text(if out { "Sharing failed  ·  see the log below." } else { "Not installed  ·  see the log below." }.into());
+                }
+            }
+        });
+    });
+}
+
 /// Forget what was read in the game's menu images and their English, after asking, so the next
 /// Translate reads and translates them again.
 fn forget_menus(ui: &AppWindow) {
@@ -1098,6 +1149,10 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_remove(move || remove(&w.unwrap()));
     let w = ui.as_weak();
     ui.on_forget_menus(move || forget_menus(&w.unwrap()));
+    let w = ui.as_weak();
+    ui.on_share_translation(move || share_translation(&w.unwrap(), true));
+    let w = ui.as_weak();
+    ui.on_install_translation(move || share_translation(&w.unwrap(), false));
     let w = ui.as_weak();
     ui.on_save_log(move || save_log(&w.unwrap()));
     let w = ui.as_weak();

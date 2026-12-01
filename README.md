@@ -39,6 +39,7 @@
 - **Stays on your PC.** Text only goes to your own Ollama server. A VNDB import sends just the game's title.
 - **Starts from what's known.** Import a synopsis, characters and descriptions from [VNDB](https://vndb.org), all editable on the Game Data tab.
 - **Picks up where it stopped.** Press **Stop** whenever you like, then **Translate** to carry on.
+- **Shares a translation.** **Share translation…** puts a game's translation in one small file, and another PC with the same game installs it with **Install shared…**, no model needed.
 - **Keeps your game safe.** Every file it changes is backed up first, and **Remove translation** puts the originals back.
 - **Gets names right.** Give it a list of characters and genders, and the model gets their names and pronouns.
 - **Works out genders.** With an image model picked, it fills in any gender you left blank.
@@ -173,6 +174,8 @@ vntl write <game>
 | `extract <game>` | Reads the game's script, or lists its Unity string tables |
 | `translate <game>` | Translates, resumes where it left off, and installs the result |
 | `write <game>` | Writes and checks the saved translation, without the model |
+| `share <game> <file>` | Puts the game's translation in a `.kidoku` file for another PC |
+| `install <game> <file>` | Installs a `.kidoku` file made on another PC, over the same version of the game |
 | `fit <game> <image>` | Measures the message box from a screenshot of a long line |
 | `pull [model]` | Downloads a model into Ollama, the VN model by default. `pull meikiocr` gets the text reader, `pull lama` the inpainting model |
 | `vndb <game> [title or id]` | Fills in the synopsis, characters and descriptions from VNDB |
