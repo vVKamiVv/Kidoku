@@ -958,6 +958,8 @@ export component AppWindow inherits Window {
     callback lines-switched(bool);
     callback remove();
     callback forget-menus();
+    callback share-translation();
+    callback install-translation();
     callback save-log();
     callback fit-box();
     callback read-usage();
@@ -1095,6 +1097,15 @@ export component AppWindow inherits Window {
                                             alignment: start;
                                             Button { kind: 3; text: "Read menus again…"; accessible-label: "Forget what was read in the menu images and their English"; enabled: !root.running; clicked => { root.forget-menus(); } }
                                         }
+                                    }
+                                    Post {
+                                        title: "Share";
+                                        HorizontalLayout {
+                                            alignment: start; spacing: 8px;
+                                            Button { text: "Share translation…"; accessible-label: "Save this game's translation in a file for another PC"; enabled: !root.running; clicked => { root.share-translation(); } }
+                                            Button { text: "Install shared…"; accessible-label: "Install a translation file made on another PC"; enabled: !root.running; clicked => { root.install-translation(); } }
+                                        }
+                                        Text { text: "Another PC with the same game installs it without a model."; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
                                     }
                                 }
                             }

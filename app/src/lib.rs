@@ -40,6 +40,7 @@ pub mod rgss;
 pub mod rpgmaker;
 #[cfg(windows)]
 pub mod setup;
+pub mod share;
 pub mod text;
 pub mod tyrano;
 pub mod unity;
@@ -76,17 +77,29 @@ pub(crate) fn stamp(p: &Path) -> PathBuf {
 fn sum(bytes: &[u8]) -> String {
     let mut crc = flate2::Crc::new();
     crc.update(bytes);
-    format!("{} {}", bytes.len(), crc.sum())
+    stamp_text(bytes.len() as u64, crc.sum())
+}
+
+/// A stamp for a file of `len` bytes with this CRC-32.
+pub(crate) fn stamp_text(len: u64, crc: u32) -> String {
+    format!("{len} {crc}")
 }
 
 /// Whether something else replaced `p` after we wrote it, so that its backup is an older game.
 /// Getting the backup's own bytes back doesn't count: that is Steam's "verify" undoing our file.
 /// shortcut: a backup without a stamp (made by an older build) is trusted, update or not; nothing
 /// else tells such a file from our own, so this holds until that file's next write.
-fn updated(p: &Path) -> bool {
+pub(crate) fn updated(p: &Path) -> bool {
     let Ok(stamped) = fs::read_to_string(stamp(p)) else { return false };
-    let Ok(now) = fs::read(p) else { return false };
-    stamped != sum(&now) && fs::read(backup(p)).is_ok_and(|b| b != now)
+    let Some(now) = file_sum(p) else { return false };
+    stamped != now && file_sum(&backup(p)).is_some_and(|b| b != now)
+}
+
+/// `sum` of a file read a piece at a time: archives can be bigger than memory.
+fn file_sum(p: &Path) -> Option<String> {
+    let mut r = flate2::CrcReader::new(fs::File::open(p).ok()?);
+    let len = std::io::copy(&mut r, &mut std::io::sink()).ok()?;
+    Some(stamp_text(len, r.crc().sum()))
 }
 
 /// The game's own file, also after we replaced it.
@@ -131,7 +144,7 @@ pub(crate) fn write_whole(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Keep the game's own copy of `p` as *.vntl-orig, the first time. It appears whole or not at all:
 /// restoring a copy that a full disk or a crash had cut short would ruin the game.
-fn keep_original(p: &Path) -> std::io::Result<()> {
+pub(crate) fn keep_original(p: &Path) -> std::io::Result<()> {
     if backup(p).exists() {
         return Ok(());
     }
@@ -148,13 +161,27 @@ fn keep_original(p: &Path) -> std::io::Result<()> {
 /// interruption never leaves half of either. The stamp is gone during the swap: a missing one only
 /// skips the update check, while a stale one would call our own file a game update.
 pub(crate) fn replace_file(p: &Path, bytes: &[u8]) -> R<()> {
+    replace_with(p, &sum(bytes), &mut |w| w.write_all(bytes).map_err(|e| format!("{}: {e}", p.display())))
+}
+
+/// `replace_file` for files too big to hold whole: `fill` writes the new contents, whose stamp is `sum`.
+pub(crate) fn replace_with(p: &Path, sum: &str, fill: &mut dyn FnMut(&mut dyn Write) -> R<()>) -> R<()> {
     let err = |e: std::io::Error| format!("{}: {e}", p.display());
     keep_original(p).map_err(err)?;
     if stamp(p).exists() {
         fs::remove_file(stamp(p)).map_err(err)?;
     }
-    write_whole(p, bytes).map_err(err)?;
-    _ = write_whole(&stamp(p), sum(bytes).as_bytes());
+    let mut failed = None;
+    swap_in(p, |tmp| {
+        let mut w = std::io::BufWriter::new(fs::File::create(tmp)?);
+        if let Err(e) = fill(&mut w) {
+            failed = Some(e);
+            return Err(std::io::Error::other("stopped"));
+        }
+        w.into_inner().map_err(|e| e.into_error())?.sync_all()
+    })
+    .map_err(|e| failed.take().unwrap_or_else(|| err(e)))?;
+    _ = write_whole(&stamp(p), sum.as_bytes());
     Ok(())
 }
 
