@@ -111,6 +111,39 @@ fn changed_since(p: &Path) -> String {
     )
 }
 
+/// Refuses an archive that a game update replaced after `extend_file` wrote it, so that a run stops at
+/// its start and not once it has translated the older game. `head` is how much of the archive's start
+/// `extend_file` writes over. Reading whole archives at every start takes long, so this goes by the size
+/// and the end of the game's own part, and `extend_file` still compares all of it.
+pub(crate) fn refuse_replaced(p: &Path, head: usize) -> R<()> {
+    let len = |p: &Path| fs::metadata(p).map(|m| m.len());
+    let (Ok(now), Ok(own)) = (len(p), len(&backup(p))) else { return Ok(()) };
+    let stamped = fs::read_to_string(stamp(p)).unwrap_or_default();
+    // The game's own size is Steam's "verify" at work, which only undid our file.
+    if now == own || stamped.split(' ').next() == Some(now.to_string().as_str()) {
+        return Ok(());
+    }
+    // Kidoku up to 0.2.2 left no stamp here, or an older file's. An archive it wrote still holds the
+    // game's bytes past its head, while an update that changes a size moves all that follows.
+    const COMPARED: u64 = 16 << 20;
+    if now > own && same_between(p, &backup(p), own.saturating_sub(COMPARED).max(head as u64), own).map_err(|e| format!("{}: {e}", p.display()))? {
+        return Ok(());
+    }
+    Err(changed_since(p))
+}
+
+/// `size` bytes of `f` from `at`. The size comes from an archive's index, and a damaged one can ask for
+/// more than there is memory, which would close the app.
+pub(crate) fn read_part(f: &mut fs::File, at: u64, size: usize) -> std::io::Result<Vec<u8>> {
+    if size > 0 && at.saturating_add(size as u64) > f.metadata()?.len() {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "runs past the end of its archive, which may be damaged"));
+    }
+    let mut b = vec![0; size];
+    f.seek(SeekFrom::Start(at))?;
+    f.read_exact(&mut b)?;
+    Ok(b)
+}
+
 /// Whether two files hold the same bytes from `from` up to `to`.
 fn same_between(a: &Path, b: &Path, from: u64, to: u64) -> std::io::Result<bool> {
     let part = |p: &Path| {
@@ -431,6 +464,54 @@ pub(crate) mod tests {
         assert_eq!(fs::read(backup(&f)).unwrap(), b"head body", "only the first run keeps a copy");
         restore(&dir).unwrap();
         assert_eq!(fs::read(&f).unwrap(), b"head body");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replaces the archive at `p` as a game update would, and checks that `open` stops there.
+    pub(crate) fn an_update_stops<T>(p: &Path, open: impl Fn() -> R<T>) {
+        assert!(open().is_ok(), "our own work is no update");
+        let mut new = fs::read(backup(p)).unwrap();
+        new.iter_mut().for_each(|b| *b ^= 1);
+        new.extend(b"a longer archive");
+        fs::write(p, new).unwrap();
+        assert!(open().err().unwrap().contains("game update"));
+    }
+
+    #[test]
+    fn a_big_file_the_game_updated_stops_a_run_at_its_start() {
+        let dir = temp_dir("extend_start");
+        let f = dir.join("data.xp3");
+        fs::write(&f, "head body").unwrap();
+        let start = || refuse_replaced(&f, 4);
+        assert_eq!(start(), Ok(()), "nothing of ours yet");
+        extend_file(&f, 9, b"head", b"HEAD", b"+tail").unwrap();
+        let stamped = fs::read(stamp(&f)).unwrap();
+        fs::write(stamp(&f), "99 1").unwrap(); // as Kidoku 0.2.1 could leave it
+        assert_eq!(start(), Ok(()), "the game's bytes are still there");
+        let ours = fs::read(&f).unwrap();
+        fs::remove_file(stamp(&f)).unwrap(); // as Kidoku 0.2.2 left it
+        an_update_stops(&f, start);
+        fs::write(&f, ours).unwrap();
+        fs::write(stamp(&f), stamped).unwrap();
+        an_update_stops(&f, start);
+        fs::write(&f, "short").unwrap();
+        assert!(start().unwrap_err().contains("game update"));
+        fs::write(&f, "head body").unwrap(); // as Steam's "verify" does
+        assert_eq!(start(), Ok(()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_size_past_the_end_of_an_archive_is_refused_before_memory_is_taken() {
+        let dir = temp_dir("read_part");
+        fs::write(dir.join("a.arc"), "0123456789").unwrap();
+        let mut f = fs::File::open(dir.join("a.arc")).unwrap();
+        assert_eq!(read_part(&mut f, 7, 3).unwrap(), b"789");
+        assert_eq!(read_part(&mut f, 99, 0).unwrap(), b"", "an empty file can stand anywhere");
+        for (at, size) in [(7, 4), (0, usize::MAX), (u64::MAX, 1)] {
+            assert!(read_part(&mut f, at, size).unwrap_err().to_string().contains("damaged"));
+        }
+        drop(f);
         fs::remove_dir_all(&dir).unwrap();
     }
 

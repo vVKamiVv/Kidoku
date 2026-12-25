@@ -5,13 +5,13 @@
 use crate::text::decoded;
 use crate::pipeline::Line;
 use crate::text::{ascii_punctuation, sjis, JA};
-use crate::{backup, extend_file, R};
+use crate::{backup, extend_file, read_part, refuse_replaced, R};
 use encoding_rs::SHIFT_JIS;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -60,7 +60,6 @@ pub struct Item {
     pub path: String,
     meta: usize,
     packed: bool,
-    size: usize,
     stored: usize,
     place: usize,
 }
@@ -106,7 +105,9 @@ impl Archive {
     fn open(path: &Path) -> R<Archive> {
         let own = if backup(path).exists() { backup(path) } else { path.to_path_buf() };
         let mut f = fs::File::open(&own).map_err(|e| format!("{}: {e}", path.display()))?;
-        read_index(&mut f, path)
+        let archive = read_index(&mut f, path)?;
+        refuse_replaced(path, archive.head.len())?;
+        Ok(archive)
     }
 }
 
@@ -140,7 +141,6 @@ fn read_index(f: &mut fs::File, path: &Path) -> R<Archive> {
             path: SHIFT_JIS.decode_without_bom_handling(&name).0.into_owned(),
             meta,
             packed: *head.get(meta + 1).ok_or("bad YU-RIS index")? != 0,
-            size: word(&head, meta + 2)?,
             stored: word(&head, meta + 6)?,
             place: word(&head, meta + 10)?,
         });
@@ -151,12 +151,11 @@ fn read_index(f: &mut fs::File, path: &Path) -> R<Archive> {
 
 impl Archive {
     pub fn file(&self, f: &mut fs::File, item: &Item) -> R<Vec<u8>> {
-        let mut b = vec![0; item.stored];
-        f.seek(SeekFrom::Start(item.place as u64)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("{}: {e}", item.path))?;
+        let b = read_part(f, item.place as u64, item.stored).map_err(|e| format!("{}: {e}", item.path))?;
         if !item.packed {
             return Ok(b);
         }
-        let mut out = Vec::with_capacity(item.size);
+        let mut out = Vec::new();
         if ZlibDecoder::new(&b[..]).read_to_end(&mut out).is_err() {
             out.clear();
             DeflateDecoder::new(&b[..]).read_to_end(&mut out).map_err(|e| format!("{}: {e}", item.path))?;
@@ -545,5 +544,6 @@ mod tests {
         let once = fs::read(&path).unwrap();
         install(&dir, &line, &name).unwrap();
         assert_eq!(fs::read(&path).unwrap(), once);
+        crate::tests::an_update_stops(&path, || Game::open(&dir));
     }
 }

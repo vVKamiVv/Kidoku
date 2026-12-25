@@ -1231,6 +1231,28 @@ fn write_bgi(game: &Path, cache: &Cache) -> R<String> {
     Ok(format!("Wrote {n} translated strings into the game's archives (read back OK; the originals are kept as *.vntl-orig)."))
 }
 
+fn write_kirikiri(game: &Path, cache: &Cache) -> R<String> {
+    let n = kirikiri::install(game, &|k| cache.lines.get(k).cloned())?;
+    Ok(format!("Wrote {n} translated texts into the game's archives (read back OK; the originals are kept as *.vntl-orig)."))
+}
+
+/// What the log says about scripts that couldn't be read: the first few by name.
+fn left_encrypted(scripts: &[String]) -> Option<String> {
+    let (first, rest) = scripts.split_at(scripts.len().min(5));
+    let more = if rest.is_empty() { String::new() } else { format!(" and {} more", rest.len()) };
+    (!first.is_empty()).then(|| format!("Encrypted in a way Kidoku doesn't know, so left in Japanese: {}{more}.", first.join(", ")))
+}
+
+fn translate_kirikiri(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), cancel: &AtomicBool) -> R<()> {
+    let game = kirikiri::Game::open(&o.game)?;
+    if let Some(note) = left_encrypted(&game.skipped) {
+        report(Event::Log(note));
+    }
+    let lines = game.lines();
+    drop(game); // It holds every script, and a run can take hours.
+    translate_script(o, chat, report, cancel, "KiriKiri", &lines, &kirikiri::MARKUP, &|cache| write_kirikiri(&o.game, cache))
+}
+
 fn translate_bgi(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), cancel: &AtomicBool) -> R<()> {
     let lines = bgi::Game::open(&o.game)?.lines();
     translate_script(o, chat, report, cancel, "BGI", &lines, &NO_MARKUP, &|cache| write_bgi(&o.game, cache))?;
@@ -1307,7 +1329,7 @@ static SCRIPT_ENGINES: [ScriptEngine; 16] = [
     ScriptEngine { id: "malie", translate: translate_malie, write: write_malie, lines: |game| Ok(malie::Game::open(game)?.lines()?.len()) },
     ScriptEngine { id: "artemis", translate: translate_artemis, write: write_artemis, lines: |game| Ok(artemis::Game::open(game)?.lines().len()) },
     engine_row!("wolf-rpg", wolf, "Wolf RPG", &wolf::MARKUP, "strings into Data.wolf (read back OK; the original is kept as Data.wolf.vntl-orig).", named),
-    engine_row!("kirikiri", kirikiri, "KiriKiri", &kirikiri::MARKUP, "texts into the game's archives (read back OK; the originals are kept as *.vntl-orig)."),
+    ScriptEngine { id: "kirikiri", translate: translate_kirikiri, write: write_kirikiri, lines: |game| Ok(kirikiri::Game::open(game)?.lines().len()) },
     engine_row!("nscripter", nscripter, "NScripter", &nscripter::MARKUP, "strings into nscript.dat (read back OK; the original is kept as nscript.dat.vntl-orig).", named),
     ScriptEngine { id: "siglusengine", translate: translate_siglus, write: write_siglus, lines: |game| Ok(siglus::Game::open(game)?.lines().len()) },
     engine_row!("qlie", qlie, "QLIE", &NO_MARKUP, "strings into the game's script pack (read back OK; the originals are kept as *.vntl-orig).", named),
@@ -1861,6 +1883,14 @@ mod tests {
         assert_eq!(load_synopsis(&game), "");
         assert_eq!(load_characters(&game).len(), 1);
         let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn scripts_left_encrypted_are_named_up_to_five() {
+        let names: Vec<String> = (1..=7).map(|n| format!("{n}.ks")).collect();
+        assert_eq!(left_encrypted(&[]), None);
+        assert!(left_encrypted(&names[..1]).unwrap().ends_with(": 1.ks."));
+        assert!(left_encrypted(&names).unwrap().ends_with(": 1.ks, 2.ks, 3.ks, 4.ks, 5.ks and 2 more."));
     }
 
     #[test]

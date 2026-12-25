@@ -182,7 +182,7 @@ fn decode1(b: &[u8], w: usize, h: usize, bpp: usize) -> Option<Vec<u8>> {
     let runs = (0..packed).map(|_| tree.leaf(&mut bits).map(|v| v as u8)).collect::<Option<Vec<u8>>>()?;
     // runs of bytes as they are and runs of zeros, taking turns
     let size = w * h * step;
-    let mut data = Vec::with_capacity(size);
+    let mut data = Vec::new();
     let (mut p, mut zeros) = (0, false);
     while p < runs.len() && data.len() < size {
         let n = varint(&runs, &mut p)?.min(size - data.len());

@@ -64,7 +64,7 @@ fn word(b: &[u8], p: usize) -> R<usize> {
 fn unpack(b: &[u8]) -> R<Vec<u8>> {
     const BAD: &str = "bad packed Siglus data";
     let size = word(b, 4)?;
-    let (mut out, mut p) = (Vec::with_capacity(size), 8);
+    let (mut out, mut p) = (Vec::new(), 8);
     while out.len() < size {
         let flags = *b.get(p).ok_or(BAD)?;
         p += 1;
@@ -212,7 +212,7 @@ fn find_key(scenes: &[Vec<u8>]) -> R<[u8; 16]> {
     for (i, k) in key.iter_mut().enumerate().take(4) {
         *k = Some(first.get(i).ok_or(LOST)? ^ (first.len() as u32).to_le_bytes()[i]);
     }
-    if scenes.iter().any(|m| (0..4).any(|i| Some(m[i] ^ (m.len() as u32).to_le_bytes()[i]) != key[i])) {
+    if scenes.iter().any(|m| (0..4).any(|i| m.get(i).map(|c| c ^ (m.len() as u32).to_le_bytes()[i]) != key[i])) {
         return Err(LOST.into());
     }
     let mut seen = [[0u64; 256]; 16];
@@ -371,13 +371,16 @@ impl Scene {
             Ok::<_, String>(word(code, *p - 4)? as u32 as i32)
         };
         fn forms(p: &mut usize, code: &[u8]) -> R<()> {
-            let count = word(code, *p)?;
+            let mut left = word(code, *p)?;
             *p += 4;
-            for _ in 0..count {
+            while left > 0 {
+                left -= 1;
                 let form = word(code, *p)? as u32 as i32;
                 *p += 4;
+                // A list's own forms follow it. Damaged code can hold lists in lists without end.
                 if form == LIST_FORM {
-                    forms(p, code)?;
+                    left += word(code, *p)?;
+                    *p += 4;
                 }
             }
             Ok(())
@@ -660,6 +663,28 @@ mod tests {
         }
         b.extend(code);
         b
+    }
+
+    #[test]
+    fn lists_in_lists_are_walked_and_do_not_run_without_end() {
+        let flow = |more: &[u8]| {
+            let mut b = scene(&["一", "二", "三"]);
+            let size = word(&b, 8).unwrap() + more.len();
+            b[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+            b.extend(more);
+            Scene::read(b).unwrap().flow()
+        };
+        let push = |i: i32| [&[2][..], &le(&[STRING_FORM, i])].concat();
+        let after = [push(1), push(0)].concat();
+        let forms = [&[0x15][..], &le(&[2, LIST_FORM, 2, 5, LIST_FORM, 1, 6, 7])].concat();
+        assert_eq!(flow(&[forms, after.clone()].concat()).unwrap().pushed, flow(&after).unwrap().pushed);
+        let endless = [&[0x15][..], &le(&[1]), &le(&[LIST_FORM, 1]).repeat(200_000)].concat();
+        assert!(flow(&endless).is_err());
+    }
+
+    #[test]
+    fn a_scene_too_short_for_the_key_is_refused() {
+        assert!(find_key(&[vec![1; 64], vec![1]]).is_err());
     }
 
     /// With `key`, as most games are; without, as the small test scenes need, having no byte mix to go by.

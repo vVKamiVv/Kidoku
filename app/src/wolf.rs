@@ -137,7 +137,7 @@ fn unpack(b: &[u8], size: usize) -> R<Vec<u8>> {
     const BAD: &str = "bad packed data in Data.wolf";
     let end = field(b, 4)?;
     let key = *b.get(8).ok_or(BAD)?;
-    let (mut p, mut out) = (9, Vec::with_capacity(size));
+    let (mut p, mut out) = (9, Vec::new());
     let at = |p: usize| b.get(p).copied().ok_or(BAD);
     while p < end {
         if at(p)? != key {
@@ -278,7 +278,7 @@ impl Scan<'_> {
         const STRING_CONDITION: usize = 112;
         const SET_STRING: usize = 122;
         const PICTURE: usize = 150;
-        let args = self.u8()? as usize - 1;
+        let args = (self.u8()? as usize).checked_sub(1).ok_or("damaged Wolf RPG command")?;
         let code = self.u32()?;
         let first = if args > 0 { field(self.b, self.p)? } else { 0 };
         self.skip(4 * args + 1)?;
@@ -731,6 +731,11 @@ mod tests {
     #[test]
     fn a_database_that_ends_after_its_head_is_refused() {
         assert!(scan("BasicData/DataBase.dat", &[0; 10]).is_err());
+    }
+
+    #[test]
+    fn a_command_that_leaves_out_its_own_code_is_refused() {
+        assert!(Scan { b: &[0; 32], p: 0, found: Vec::new() }.command().unwrap_err().contains("damaged"));
     }
 
     #[test]

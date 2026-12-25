@@ -48,7 +48,7 @@ fn unpack(src: &[u8], size: usize) -> R<Vec<u8>> {
     for (i, c) in b.iter_mut().enumerate() {
         *c ^= MASK[(i + 8) % 256];
     }
-    let (mut out, mut p) = (Vec::with_capacity(size), 0);
+    let (mut out, mut p) = (Vec::new(), 0);
     while out.len() < size && p < b.len() {
         let flags = b[p];
         p += 1;

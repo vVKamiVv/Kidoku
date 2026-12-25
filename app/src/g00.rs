@@ -18,7 +18,7 @@ fn word(b: &[u8], p: usize) -> R<usize> {
 fn unpack(b: &[u8], least: usize, unit: usize, wide: usize) -> R<Vec<u8>> {
     let (packed, size) = (word(b, 0)?, word(b, 4)?);
     let end = packed.min(b.len());
-    let mut out = Vec::with_capacity(size);
+    let mut out = Vec::new();
     let mut p = 8;
     while out.len() < size && p < end {
         let flags = b[p];

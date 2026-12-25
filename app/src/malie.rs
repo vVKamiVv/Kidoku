@@ -3,11 +3,11 @@
 
 use crate::pipeline::Line;
 use crate::text::{wrap_words, JA};
-use crate::{backup, extend_file, R};
+use crate::{backup, extend_file, read_part, refuse_replaced, R};
 use encoding_rs::SHIFT_JIS;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -245,8 +245,7 @@ fn u32_at(b: &[u8], p: usize) -> R<u32> {
 /// `len` bytes from `at`, whose place in the file need not start a block.
 fn read_at(f: &mut fs::File, c: &Cipher, at: u64, len: usize) -> R<Vec<u8>> {
     let (start, lead) = (at & !15, (at & 15) as usize);
-    let mut b = vec![0; (lead + len + 15) & !15];
-    f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("data.dat: {e}"))?;
+    let mut b = read_part(f, start, (lead + len + 15) & !15).map_err(|e| format!("data.dat: {e}"))?;
     for (i, block) in b.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         c.decrypt(start + 16 * i as u64, block);
     }
@@ -608,7 +607,7 @@ impl Game {
     /// Always the game's own text: the backup, once there is one.
     pub fn open(game: &Path) -> R<Game> {
         let path = game.join(DATA);
-        let own = if backup(&path).exists() { backup(&path) } else { path };
+        let own = if backup(&path).exists() { backup(&path) } else { path.clone() };
         let mut file = fs::File::open(&own).map_err(|e| format!("{}: {e}", own.display()))?;
         let len = file.metadata().map_err(|e| e.to_string())?.len();
         let mut head = [0; 16];
@@ -620,6 +619,7 @@ impl Game {
             }
         }
         let lib = Lib::open(&mut file, cipher?)?;
+        refuse_replaced(&path, lib.base as usize)?;
         let script = lib.items.iter().position(|i| is_exec(&i.path)).ok_or("this Malie game has no exec.dat")?;
         let exec = Exec::read(&lib.read(&mut file, &lib.items[script])?)?;
         Ok(Game { file, lib, script, exec, len })
@@ -888,6 +888,7 @@ mod tests {
 
         install(&dir, &line, &name).unwrap(); // a second run starts from the original, not from itself
         assert_eq!(fs::read(dir.join(DATA)).unwrap(), once);
+        crate::tests::an_update_stops(&dir.join(DATA), || Game::open(&dir));
     }
 
     #[test]

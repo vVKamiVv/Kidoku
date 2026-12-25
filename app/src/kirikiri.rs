@@ -7,7 +7,7 @@ use crate::pipeline::Line;
 use crate::text::{ascii_punctuation, sjis, text_units, wrap_words, JA};
 use crate::yuris::adler32;
 use crate::xp3::Crypt;
-use crate::{backup, extend_file, R};
+use crate::{backup, extend_file, refuse_replaced, R};
 use crate::code::{shown_strings, with_english, TJS};
 use encoding_rs::SHIFT_JIS;
 use flate2::read::ZlibDecoder;
@@ -162,6 +162,7 @@ impl Archive {
         let kept = backup(path);
         let from = if kept.exists() { &kept } else { path };
         let Some(mut archive) = Archive::read(from, path)? else { return Ok(None) };
+        refuse_replaced(path, archive.head.len())?;
         archive.crypt = archive.learn(from);
         Ok(Some(archive))
     }
@@ -894,6 +895,8 @@ pub struct Game {
     /// `(archive, entry, script)`
     scripts: Vec<(usize, usize, Script)>,
     code: Vec<Code>,
+    /// The scripts left out because they're still encrypted.
+    pub skipped: Vec<String>,
     width: usize,
 }
 
@@ -909,7 +912,7 @@ impl Game {
                 }
             }
         }
-        let (mut scripts, mut widths, mut files) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut scripts, mut widths, mut files, mut skipped) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (name, (a, i)) in found {
             let archive = &archives[a];
             let from = if backup(&archive.path).exists() { backup(&archive.path) } else { archive.path.clone() };
@@ -920,6 +923,7 @@ impl Game {
             // still encrypted: control codes all over. A wrong checksum, or a stray one, may only be a careless packer's
             let codes = || bytes.iter().filter(|c| **c < b' ' && !b"\t\n\x0b\x0c\r\x1a".contains(c)).count();
             if wrong && !bytes.starts_with(&[0xFF, 0xFE]) && codes() > 1 + bytes.len() / 100 {
+                skipped.extend(name.ends_with(".ks").then_some(name));
                 continue;
             }
             if name.ends_with(".ks") {
@@ -939,7 +943,7 @@ impl Game {
         if scripts.iter().all(|s| s.2.units.is_empty()) {
             return Err("No text found in this KiriKiri game's .ks scripts: they may be encrypted in a way Kidoku doesn't know, or compiled to .scn.".into());
         }
-        Ok(Game { archives, scripts, code: files, width: crate::fit::letters(game, box_width(widths, LINE_LETTERS)) })
+        Ok(Game { archives, scripts, code: files, skipped, width: crate::fit::letters(game, box_width(widths, LINE_LETTERS)) })
     }
 
     pub fn lines(&self) -> Vec<Line> {
@@ -1169,6 +1173,7 @@ mod tests {
         // a second run starts from the game's own file and gives the same bytes
         install(&dir, &line).unwrap();
         assert_eq!(fs::read(&path).unwrap(), written);
+        crate::tests::an_update_stops(&path, || Game::open(&dir));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1250,6 +1255,11 @@ mod tests {
         let junk: Vec<u8> = script.iter().enumerate().map(|(i, b)| if i % 7 == 0 { b ^ 0x55 } else { *b }).collect();
         fs::write(&path, one_script(&script, &junk)).unwrap();
         assert!(Game::open(&dir).err().unwrap().contains("encrypted"));
+        // Beside a script that can be read, it's named.
+        fs::write(&path, xp3(&script)).unwrap();
+        fs::write(dir.join("patch.xp3"), one_script(&script, &junk)).unwrap();
+        let g = Game::open(&dir).unwrap();
+        assert_eq!((g.lines().len(), g.skipped), (80, vec!["a.ks".to_string()]));
         let _ = fs::remove_dir_all(dir);
     }
 

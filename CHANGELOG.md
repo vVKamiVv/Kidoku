@@ -21,7 +21,7 @@ numbers don't follow [Semantic Versioning](https://semver.org): a small update c
 ### Fixed
 
 - **Game updates:** on Artemis, BGI, KiriKiri, Malie and YU-RIS, translating again after a game update could write old
-  data over the new version. Kidoku now stops and tells you, as it does for other engines.
+  data over the new version. Kidoku now stops as the run starts and tells you, as it does for other engines.
 - **Game updates:** if you translated while the game was running and it updated later, **Remove translation** could put
   the old version back over the new one.
 - **Remove translation** no longer freezes the window on a big game.
@@ -30,13 +30,14 @@ numbers don't follow [Semantic Versioning](https://semver.org): a small update c
 - **Artemis:** an archive that a game update added under the name Kidoku uses was taken for Kidoku's own.
 - **Ren'Py:** a single `[` or `{` the model added stopped the game with an error. If writing fails halfway, the
   translation is taken out again.
-- **KiriKiri:** scripts Kidoku can't decrypt are skipped. Some were translated as garbage.
+- **KiriKiri:** scripts Kidoku can't decrypt are skipped, and the log says so. Some were translated as garbage.
 - **KiriKiri:** on games with one kind of encryption, about 1 script in 256 couldn't be written back.
 - **Softpal:** games that keep their text unencrypted got it back encrypted, and couldn't read it.
 - **Liar-soft:** Japanese file names inside an archive were damaged when it was written back. The next run reads the
   menu images in those archives again.
 - **Yarn Spinner:** games with a great many lines in their code no longer fail.
-- **Damaged game files** now give a clear message. Some made Kidoku stop with an error or ask for all the memory.
+- **Damaged game files** now give a clear message. Some made Kidoku stop with an error, run without end, or close
+  because it asked for too much memory.
 - **Sharing:** if saving over an earlier `.kidoku` file fails, the earlier one stays.
 - **Sharing:** on Ren'Py, installing over another translation could show lines twice, and an install that was cut short
   couldn't be repeated or removed.

@@ -272,7 +272,7 @@ fn read_plane(d: &[u8], at: &mut usize) -> R<Vec<u16>> {
     let table: Vec<u16> = d.get(*at + 12..*at + 12 + tn * 2).ok_or("truncated WCG table")?.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     let start = *at + 12 + tn * 2;
     let mut bits = Bits { b: d.get(start..start + size).ok_or("truncated WCG data")?, p: 0, left: 8 };
-    let mut out = Vec::with_capacity(slots / 2);
+    let mut out = Vec::new();
     while out.len() < slots / 2 {
         let tag = bits.read(3)?;
         let (run, tag) = if tag == 0 { (bits.read(4)? + 2, bits.read(3)?) } else { (1, tag) };

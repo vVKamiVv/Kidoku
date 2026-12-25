@@ -72,6 +72,11 @@ impl Reader<'_> {
 
     fn span(&mut self) -> R<(usize, usize)> {
         let n = self.int()?;
+        self.take(n)
+    }
+
+    /// Where the next `n` bytes start and end.
+    fn take(&mut self, n: i64) -> R<(usize, usize)> {
         let (start, end) = (self.p, self.p + usize::try_from(n).map_err(|_| "bad Marshal length")?);
         if end > self.b.len() {
             return Err("Marshal data ends early".into());
@@ -169,8 +174,8 @@ impl Reader<'_> {
                 let slot = self.reserve();
                 if tag == b'l' {
                     self.byte()?;
-                    let words = self.int()? as usize;
-                    self.p += words * 2;
+                    let words = self.int()?;
+                    self.take(words * 2)?; // A damaged count below 0 went back and read the same bytes without end.
                 } else {
                     self.span()?;
                 }
@@ -548,7 +553,7 @@ impl Game {
         raw.sort_by(|a, b| a.0.cmp(&b.0));
         let (mut files, mut sources) = (Vec::new(), Vec::new());
         for (stem, entry, path, bytes) in raw {
-            let (value, place) = parse(&bytes).map_err(|e| format!("{stem}: {e}"))?;
+            let (value, place) = parse(&bytes).map_err(|e| format!("Data/{stem} can't be read, so it may be damaged: {e}"))?;
             files.push((format!("{stem}.json"), value));
             sources.push(Source { entry, path, bytes, place });
         }
@@ -782,6 +787,10 @@ mod tests {
         for (start, nested) in [(&b""[..], &b"[\x06"[..]), (b"o", b"I")] {
             let b = [&[4, 8], start, &nested.repeat(200_000)].concat();
             assert!(parse(&b).err().unwrap().contains("deep"));
+        }
+        // A number whose length is below 0 or past the end.
+        for words in [&[0xF0][..], &[4, 0xFF, 0xFF, 0xFF, 0xFF]] {
+            assert!(parse(&[&[4, 8, b'[', 6, b'l', b'+'], words].concat()).is_err());
         }
         // a name of 4 GB
         assert!(Archive::read([&b"RGSSAD\0\x01"[..], &(!KEY_V1).to_le_bytes()].concat()).is_err());

@@ -3,7 +3,7 @@
 
 use crate::pipeline::Line;
 use crate::text::{ascii_punctuation, sjis, text_units, wrap_words, JA};
-use crate::{backup, original, replace_file, R};
+use crate::{backup, original, read_part, replace_file, R};
 use encoding_rs::SHIFT_JIS;
 use regex::Regex;
 use std::fs;
@@ -11,16 +11,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+const DAMAGED: &str = "this QLIE pack is damaged";
+
 fn u16_at(b: &[u8], p: usize) -> R<u16> {
-    Ok(u16::from_le_bytes(b.get(p..p + 2).ok_or("truncated QLIE pack")?.try_into().unwrap()))
+    Ok(u16::from_le_bytes(b.get(p..p + 2).ok_or(DAMAGED)?.try_into().unwrap()))
 }
 
 fn u32_at(b: &[u8], p: usize) -> R<u32> {
-    Ok(u32::from_le_bytes(b.get(p..p + 4).ok_or("truncated QLIE pack")?.try_into().unwrap()))
+    Ok(u32::from_le_bytes(b.get(p..p + 4).ok_or(DAMAGED)?.try_into().unwrap()))
 }
 
 fn u64_at(b: &[u8], p: usize) -> R<u64> {
-    Ok(u64::from_le_bytes(b.get(p..p + 8).ok_or("truncated QLIE pack")?.try_into().unwrap()))
+    Ok(u64::from_le_bytes(b.get(p..p + 8).ok_or(DAMAGED)?.try_into().unwrap()))
 }
 
 // The engine's MMX arithmetic: additions and shifts in separate lanes of a 64 bit word.
@@ -235,13 +237,12 @@ impl Pack {
         }
         let (count, index_at) = (u32_at(foot, 0x10)? as usize, u64_at(foot, 0x14)?);
         let arc_key = hash(&tail[..0x100]) & 0x0fff_ffff;
-        f.seek(SeekFrom::Start(index_at)).map_err(err)?;
-        let mut index = vec![0; (len - index_at) as usize];
-        f.read_exact(&mut index).map_err(err)?;
-        let (mut items, mut p, mut keyfile) = (Vec::with_capacity(count), 0, None);
+        let index = read_part(f, index_at, len.checked_sub(index_at).ok_or(DAMAGED)? as usize).map_err(err)?;
+        // The count can be anything in a damaged pack, so no memory is reserved by it.
+        let (mut items, mut p, mut keyfile) = (Vec::new(), 0, None);
         for _ in 0..count {
             let n = u16_at(&index, p)? as usize * 2;
-            let name = name_of(index.get(p + 2..p + 2 + n).ok_or("bad QLIE index")?, arc_key);
+            let name = name_of(index.get(p + 2..p + 2 + n).ok_or(DAMAGED)?, arc_key);
             let entry = p + 2 + n;
             let item = Item {
                 name,
@@ -262,8 +263,7 @@ impl Pack {
     }
 
     fn read_with(f: &mut fs::File, item: &Item, arc_key: u32, keyfile: Option<&[u8]>) -> R<Vec<u8>> {
-        let mut b = vec![0; item.size];
-        f.seek(SeekFrom::Start(item.place)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("{}: {e}", item.name))?;
+        let mut b = read_part(f, item.place, item.size).map_err(|e| format!("{}: {e}", item.name))?;
         crypt(&mut b, item, arc_key, keyfile, false);
         if item.packed { decompress(&b) } else { Ok(b) }
     }
@@ -457,7 +457,7 @@ impl Game {
         let (mut read, mut scripts) = (Vec::new(), Vec::new());
         for path in packs(game)? {
             let mut f = fs::File::open(own(&path)).map_err(|e| format!("{}: {e}", path.display()))?;
-            let pack = Pack::open(&mut f)?;
+            let pack = Pack::open(&mut f).map_err(|e| format!("{}: {e}", path.display()))?;
             for (i, item) in pack.items.iter().enumerate().filter(|(_, i)| i.name.to_lowercase().ends_with(".s")) {
                 let script = Script::new(read.len(), i, item.name.clone(), &pack.read(&mut f, item)?);
                 if !script.blocks.is_empty() {
@@ -602,6 +602,22 @@ mod tests {
         for pairs in [[2, 0, 1, 0], [0, 2, 0, 1]] {
             let endless = [&head[..], &[0, 0, 1], &pairs, &[255, 131, 251, 1, 0, 1]].concat();
             assert!(decompress(&endless).is_err());
+        }
+    }
+
+    #[test]
+    fn a_damaged_index_is_refused() {
+        let good = pack(&[("one.s", &script("地の文です\n"))]);
+        let foot = good.len() - 0x1c;
+        // How many files there are, then where the index is.
+        for (at, size) in [(foot + 0x10, 4), (foot + 0x14, 8)] {
+            let dir = game(&[]);
+            let mut b = good.clone();
+            b[at..at + size].fill(0xFF);
+            fs::write(dir.join("GameData/data0.pack"), b).unwrap();
+            let e = Game::open(&dir).err().unwrap();
+            assert!(e.contains("data0.pack") && e.contains("damaged"), "{e}");
+            let _ = fs::remove_dir_all(dir);
         }
     }
 

@@ -43,7 +43,7 @@ fn word(b: &[u8], p: usize) -> u32 {
 
 /// TEXT.DAT past its header. A byte of each word turns by a growing amount, and the word is xored.
 fn crypt(b: &mut [u8], encrypt: bool) {
-    for (i, w) in b[16..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (i, w) in b.get_mut(16..).unwrap_or_default().as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let turn = (4 + i as u32) % 8;
         if encrypt {
             *w = (u32::from_le_bytes(*w) ^ KEY).to_le_bytes();
@@ -151,7 +151,7 @@ fn message_functions(code: &[u8]) -> R<HashMap<usize, (usize, usize, usize)>> {
         if is_message(op, operands) {
             if let (Some((start, args)), Some((message, name))) = (current, stack.message())
                 && name.kind() == ARGUMENT && message.kind() == ARGUMENT {
-                found.insert(start, (args, name.value() as usize - 1, message.value() as usize - 1));
+                found.insert(start, (args, (name.value() as usize).wrapping_sub(1), (message.value() as usize).wrapping_sub(1)));
                 current = None;
             }
             stack.clear();
@@ -195,8 +195,9 @@ fn messages(code: &[u8], points: &[usize]) -> R<Vec<(Operand, Option<Operand>)>>
                 if let Some(&(args, name, message)) = target.and_then(|t| functions.get(t))
                     && stack.items.len() >= args {
                     let taken = &stack.items[stack.items.len() - args..];
-                    if taken[message].text() {
-                        out.push((taken[message], taken[name].text().then_some(taken[name])));
+                    // Damaged code can name an argument the function doesn't have.
+                    if let Some(&message) = taken.get(message).filter(|m| m.text()) {
+                        out.push((message, taken.get(name).copied().filter(|n| n.text())));
                     }
                 }
                 stack.clear();
@@ -427,6 +428,26 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(ARCHIVE), pac(&[("SCRIPT.SRC", code), ("TEXT.DAT", text), ("POINT.DAT", points), ("TITLE.ANI", b"other".to_vec())])).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_function_that_names_an_argument_it_does_not_have_gives_no_line() {
+        let (code, _, points, at) = files();
+        let points: Vec<usize> = points[16..].as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w) as usize + CODE).collect();
+        let said = |argument: u32| {
+            // The wrapper's push of its third argument, the message.
+            let push = [PUSH | 0x10000, ARGUMENT << 28 | 3].map(u32::to_le_bytes).concat();
+            let p = code.windows(8).position(|w| w == push).unwrap();
+            let mut code = code.clone();
+            code[p + 4..p + 8].copy_from_slice(&(ARGUMENT << 28 | argument).to_le_bytes());
+            messages(&code, &points).unwrap().iter().any(|(m, _)| m.raw == at[4] as i32)
+        };
+        assert!(said(3) && !said(0) && !said(9));
+    }
+
+    #[test]
+    fn a_text_file_shorter_than_its_header_is_no_crash() {
+        crypt(&mut b"$TEXT".to_vec(), false);
     }
 
     #[test]
