@@ -3,6 +3,59 @@
 What changed in each release, grouped by type as in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 numbers don't follow [Semantic Versioning](https://semver.org): a small update can add features too.
 
+## Unreleased
+
+### Changed
+
+- **Command line:** `vntl translate` uses VNTL Llama 8B unless you name another model. It used to use Gemma 3 12B: add
+  `--model gemma3:12b` to keep that one.
+- **Model tab:** with nothing chosen yet, Kidoku picks VNTL Llama 8B and Gemma 3 12B if you have them. It used to pick
+  the first model in the list.
+- **One job at a time:** you can't start another while one runs, the VNDB import included. **Stop** only lights up for
+  a translation.
+- **Menu images** are repainted faster on big pictures.
+- **Yarn Spinner:** the text in a game's code is searched much faster.
+- **Log:** when Ollama isn't running, the label above the log says CHECK. It used to say ERROR, as if something had
+  failed.
+
+### Fixed
+
+- **Game updates:** on Artemis, BGI, KiriKiri, Malie and YU-RIS, translating again after a game update could write old
+  data over the new version. Kidoku now stops and tells you, as it does for other engines.
+- **Game updates:** if you translated while the game was running and it updated later, **Remove translation** could put
+  the old version back over the new one.
+- **Remove translation** no longer freezes the window on a big game.
+- **Remove translation:** a file the running game held open was forgotten and stayed behind. Kidoku now says so, and
+  the next try removes it.
+- **Artemis:** an archive that a game update added under the name Kidoku uses was taken for Kidoku's own.
+- **Ren'Py:** a single `[` or `{` the model added stopped the game with an error. If writing fails halfway, the
+  translation is taken out again.
+- **KiriKiri:** scripts Kidoku can't decrypt are skipped. Some were translated as garbage.
+- **KiriKiri:** on games with one kind of encryption, about 1 script in 256 couldn't be written back.
+- **Softpal:** games that keep their text unencrypted got it back encrypted, and couldn't read it.
+- **Liar-soft:** Japanese file names inside an archive were damaged when it was written back. The next run reads the
+  menu images in those archives again.
+- **Yarn Spinner:** games with a great many lines in their code no longer fail.
+- **Damaged game files** now give a clear message. Some made Kidoku stop with an error or ask for all the memory.
+- **Sharing:** if saving over an earlier `.kidoku` file fails, the earlier one stays.
+- **Sharing:** on Ren'Py, installing over another translation could show lines twice, and an install that was cut short
+  couldn't be repeated or removed.
+- **Game Data tab:** changes go to the game on screen, even while you type another folder. Characters you remove or
+  rename during a run no longer come back.
+- **Accented letters**, as in Noël, came out as `?` on engines whose text format (Shift-JIS) lacks them. They now lose
+  the accent.
+- **Names:** square brackets the VN model puts around a name no longer reach RPG Maker and Unity games.
+- **Menu images:** a run stopped halfway left some labels unchecked or too long for good. The next run now finishes
+  them.
+- **Menu images:** repainted labels come out the same on every run. Some colours were picked at random.
+- **Text over artwork:** a second run painted over its own pictures. It now starts from the game's own, and **Stop**
+  works between pictures. If you translated a Ren'Py game before, keep **Translate menu images** on for the next run.
+- **Saved log:** some spellings of a path still showed your user folder. It's now hidden in all of them.
+
+### Security
+
+- **Sharing:** a shared file can no longer make Kidoku write or delete anything outside its own translation.
+
 ## v0.2.2 — 2026-12-25
 
 ### Added
