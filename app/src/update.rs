@@ -34,11 +34,11 @@ pub struct Release {
 
 /// What a release's notes say is new, without the install help or Markdown's marks.
 fn plain(body: &str) -> String {
-    let link = regex::Regex::new(r"\[([^\]]*)\]\([^)]*\)").unwrap();
+    let link = regex::Regex::new(r"(?m)^#+ +|\[([^\]]*)\]\([^)]*\)").unwrap();
     let said: Vec<String> = body.replace("\r\n", "\n").split("\n\n").map(str::trim)
         .take_while(|p| !HELP.iter().any(|h| p.starts_with(h)))
         .filter(|p| !p.is_empty())
-        .map(|p| link.replace_all(p, "$1").replace("**", "").replace('`', "").replace("\n- ", "\n•  "))
+        .map(|p| link.replace_all(p, "$1").replace("**", "").replace('`', "").replace("\n- ", "\n•  ").replace("\n  - ", "\n    •  "))
         .map(|p| p.strip_prefix("- ").map_or(p.clone(), |rest| format!("•  {rest}")))
         .collect();
     said.join("\n\n")
@@ -213,6 +213,7 @@ mod tests {
                     **Update:** Kidoku will offer this.\n\n**New here?** Run it.\n\n| File | What |\n|---|---|";
         assert_eq!(plain(body), "A fix for one engine, see the guidebook.\n\n•  Faster: it is.\n•  Smaller files.");
         assert_eq!(plain("Only news."), "Only news.");
+        assert_eq!(plain("### Added\n\n- **Sharing:** new.\n  - Small files.\n\n### Fixed\n\n- Issue #3."), "Added\n\n•  Sharing: new.\n    •  Small files.\n\nFixed\n\n•  Issue #3.");
     }
 
     #[test]
