@@ -54,7 +54,7 @@ pub mod yarn;
 pub mod yuris;
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub type R<T> = Result<T, String>;
@@ -85,14 +85,15 @@ pub(crate) fn stamp_text(len: u64, crc: u32) -> String {
     format!("{len} {crc}")
 }
 
-/// Whether something else replaced `p` after we wrote it, so that its backup is an older game.
+/// Whether something else replaced `p` after we wrote it: it's the game's own now, and a backup is an
+/// older game's.
 /// Getting the backup's own bytes back doesn't count: that is Steam's "verify" undoing our file.
 /// shortcut: a backup without a stamp (made by an older build) is trusted, update or not; nothing
 /// else tells such a file from our own, so this holds until that file's next write.
 pub(crate) fn updated(p: &Path) -> bool {
     let Ok(stamped) = fs::read_to_string(stamp(p)) else { return false };
     let Some(now) = file_sum(p) else { return false };
-    stamped != now && file_sum(&backup(p)).is_some_and(|b| b != now)
+    stamped != now && (ours(p).exists() || file_sum(&backup(p)).is_some_and(|b| b != now))
 }
 
 /// `sum` of a file read a piece at a time: archives can be bigger than memory.
@@ -102,14 +103,40 @@ fn file_sum(p: &Path) -> Option<String> {
     Some(stamp_text(len, r.crc().sum()))
 }
 
+fn changed_since(p: &Path) -> String {
+    format!(
+        "{}: changed since Kidoku wrote it, probably by a game update. Use Remove translation, then \
+         translate again (with Start over for a Liar-soft game, whose saved lines go by position).",
+        p.display()
+    )
+}
+
+/// Whether two files hold the same bytes from `from` up to `to`.
+fn same_between(a: &Path, b: &Path, from: u64, to: u64) -> std::io::Result<bool> {
+    let part = |p: &Path| {
+        let mut f = fs::File::open(p)?;
+        f.seek(SeekFrom::Start(from))?;
+        std::io::Result::Ok(BufReader::with_capacity(1 << 20, f).take(to.saturating_sub(from)))
+    };
+    let (mut a, mut b) = (part(a)?, part(b)?);
+    loop {
+        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+        let n = x.len().min(y.len());
+        if n == 0 {
+            return Ok(x.len() == y.len());
+        }
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
+}
+
 /// The game's own file, also after we replaced it.
 pub(crate) fn original(p: &Path) -> R<Vec<u8>> {
     if updated(p) {
-        return Err(format!(
-            "{}: changed since Kidoku wrote it, probably by a game update. Use Remove translation, then \
-             translate again (with Start over for a Liar-soft game, whose saved lines go by position).",
-            p.display()
-        ));
+        return Err(changed_since(p));
     }
     let b = backup(p);
     fs::read(if b.exists() { &b } else { p }).map_err(|e| format!("{}: {e}", p.display()))
@@ -166,23 +193,48 @@ pub(crate) fn replace_file(p: &Path, bytes: &[u8]) -> R<()> {
 
 /// `replace_file` for files too big to hold whole: `fill` writes the new contents, whose stamp is `sum`.
 pub(crate) fn replace_with(p: &Path, sum: &str, fill: &mut dyn FnMut(&mut dyn Write) -> R<()>) -> R<()> {
-    let err = |e: std::io::Error| format!("{}: {e}", p.display());
-    keep_original(p).map_err(err)?;
-    if stamp(p).exists() {
-        fs::remove_file(stamp(p)).map_err(err)?;
+    keep_original(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    write_stamped(p, sum, fill)
+}
+
+/// `replace_with` for a file the game never had. It's marked before it's written: an unmarked one
+/// would look like the game's own.
+pub(crate) fn add_with(p: &Path, sum: &str, fill: &mut dyn FnMut(&mut dyn Write) -> R<()>) -> R<()> {
+    fs::write(ours(p), "").map_err(|e| format!("{}: {e}", p.display()))?;
+    let done = write_stamped(p, sum, fill);
+    if done.is_err() && !p.exists() {
+        _ = fs::remove_file(ours(p)); // or a file a game update puts here would pass for ours
     }
+    done
+}
+
+fn write_stamped(p: &Path, sum: &str, fill: &mut dyn FnMut(&mut dyn Write) -> R<()>) -> R<()> {
+    let before = fs::read(stamp(p));
+    drop_stamp(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let done = write_by(p, fill);
+    // a write that failed, as over a file the game holds open, left what the old stamp is about
+    if let Some(now) = if done.is_ok() { Some(sum.as_bytes().to_vec()) } else { before.ok() } {
+        _ = write_whole(&stamp(p), &now);
+    }
+    done
+}
+
+fn drop_stamp(p: &Path) -> std::io::Result<()> {
+    if stamp(p).exists() { fs::remove_file(stamp(p)) } else { Ok(()) }
+}
+
+/// `write_whole` for contents too big to hold: `fill` writes them.
+pub(crate) fn write_by(to: &Path, fill: &mut dyn FnMut(&mut dyn Write) -> R<()>) -> R<()> {
     let mut failed = None;
-    swap_in(p, |tmp| {
+    let done = swap_in(to, |tmp| {
         let mut w = std::io::BufWriter::new(fs::File::create(tmp)?);
         if let Err(e) = fill(&mut w) {
             failed = Some(e);
             return Err(std::io::Error::other("stopped"));
         }
         w.into_inner().map_err(|e| e.into_error())?.sync_all()
-    })
-    .map_err(|e| failed.take().unwrap_or_else(|| err(e)))?;
-    _ = write_whole(&stamp(p), sum.as_bytes());
-    Ok(())
+    });
+    done.map_err(|e| failed.unwrap_or_else(|| format!("{}: {e}", to.display())))
 }
 
 /// For archives too big to read whole: `new_head` over the start of the file and `tail` on the end
@@ -190,9 +242,19 @@ pub(crate) fn replace_with(p: &Path, sum: &str, fill: &mut dyn FnMut(&mut dyn Wr
 /// run starts from the original. The head goes last: a run cut short leaves a game that still plays.
 pub(crate) fn extend_file(p: &Path, len: u64, old_head: &[u8], new_head: &[u8], tail: &[u8]) -> R<()> {
     let err = |e: std::io::Error| format!("{}: {e}", p.display());
+    // Kidoku up to 0.2.2 left no stamp here, or an older file's, but it never touched what's between the
+    // head and the end, which an update builds anew.
+    // `len` can be past the game's own end, where an archive's next part has to start on a round number.
+    let own_end = fs::metadata(backup(p)).map_or(len, |m| m.len().min(len));
+    let unsure = !stamp(p).exists() || updated(p);
+    if backup(p).exists() && unsure && !same_between(p, &backup(p), old_head.len() as u64, own_end).map_err(err)? {
+        write_whole(&stamp(p), b"replaced").map_err(err)?; // so Remove translation keeps the new file
+        return Err(changed_since(p));
+    }
     keep_original(p).map_err(err)?;
     make_writable(p).map_err(err)?;
     let mut f = fs::OpenOptions::new().write(true).open(p).map_err(err)?;
+    drop_stamp(p).map_err(err)?; // only now: a game that holds the file open leaves it as it was
     f.write_all(old_head).map_err(err)?;
     f.set_len(len).map_err(err)?;
     f.seek(SeekFrom::Start(len)).map_err(err)?;
@@ -200,7 +262,12 @@ pub(crate) fn extend_file(p: &Path, len: u64, old_head: &[u8], new_head: &[u8], 
     f.sync_all().map_err(err)?;
     f.seek(SeekFrom::Start(0)).map_err(err)?;
     f.write_all(new_head).map_err(err)?;
-    f.sync_all().map_err(err)
+    f.sync_all().map_err(err)?;
+    drop(f);
+    if let Some(sum) = file_sum(p) {
+        _ = write_whole(&stamp(p), sum.as_bytes());
+    }
+    Ok(())
 }
 
 /// Where the app keeps what it downloads for itself.
@@ -280,9 +347,19 @@ pub fn restore(game: &Path) -> R<(usize, usize)> {
     for b in backups(game) {
         let name = b.to_string_lossy();
         if let Some(added) = name.strip_suffix(".vntl-new") {
-            _ = fs::remove_file(added);
+            let p = Path::new(added);
+            if updated(p) {
+                kept += 1;
+            } else {
+                // a game that's running holds its files: the mark stays, so the next try finds this one
+                match fs::remove_file(p) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{added}: {e}")),
+                    _ => restored += 1,
+                }
+            }
+            // the stamp last: a mark without one is taken for an older Kidoku's, and its file for ours
             fs::remove_file(&b).map_err(|e| format!("{name}: {e}"))?;
-            restored += 1;
+            _ = fs::remove_file(stamp(p));
             continue;
         }
         let p = Path::new(name.strip_suffix(".vntl-orig").unwrap());
@@ -354,6 +431,123 @@ pub(crate) mod tests {
         assert_eq!(fs::read(backup(&f)).unwrap(), b"head body", "only the first run keeps a copy");
         restore(&dir).unwrap();
         assert_eq!(fs::read(&f).unwrap(), b"head body");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_big_file_the_game_updated_is_left_alone() {
+        for stamped in [true, false] {
+            let dir = temp_dir("extend_updated");
+            let f = dir.join("data.xp3");
+            fs::write(&f, "head body").unwrap();
+            extend_file(&f, 9, b"head", b"HEAD", b"+tail").unwrap();
+            assert!(!updated(&f), "our own work is no update");
+            if !stamped {
+                fs::remove_file(stamp(&f)).unwrap(); // as Kidoku 0.2.2 left it
+                extend_file(&f, 9, b"head", b"HEAD", b"+tail").unwrap();
+                fs::remove_file(stamp(&f)).unwrap();
+            }
+            fs::write(&f, "head of a new version").unwrap();
+            assert!(extend_file(&f, 9, b"head", b"HEAD", b"+tail").unwrap_err().contains("game update"));
+            assert_eq!(fs::read(&f).unwrap(), b"head of a new version");
+            assert_eq!(restore(&dir), Ok((0, 1)));
+            assert_eq!(fs::read(&f).unwrap(), b"head of a new version", "the older original doesn't come back over it");
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_write_the_running_game_refuses_leaves_what_tells_an_update() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("refused");
+        let (big, small, added) = (dir.join("data.xp3"), dir.join("a.txt"), dir.join("patch.xp3"));
+        let write_all = |w: &mut dyn Write| w.write_all(b"ours").map_err(|e| e.to_string());
+        let write = |p: &Path| match p {
+            p if p == big => extend_file(p, 9, b"head", b"HEAD", b"+tail"),
+            p if p == small => replace_file(p, b"ours"),
+            p => add_with(p, &sum(b"ours"), &mut { write_all }),
+        };
+        fs::write(&big, "head body").unwrap();
+        fs::write(&small, "theirs").unwrap();
+        for p in [&big, &small, &added] {
+            write(p).unwrap();
+            let held = fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap();
+            assert!(write(p).is_err());
+            drop(held);
+            fs::write(p, "a new version of it").unwrap();
+        }
+        assert_eq!(restore(&dir), Ok((0, 3)));
+        for p in [&big, &small, &added] {
+            assert_eq!(fs::read(p).unwrap(), b"a new version of it");
+        }
+        let never = dir.join("never.xp3");
+        assert!(add_with(&never, "", &mut |_| Err("the disk is full".into())).is_err());
+        assert!(!ours(&never).exists(), "a file that isn't there isn't ours");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_big_file_under_an_older_files_stamp_is_still_ours() {
+        let dir = temp_dir("extend_old_stamp");
+        let f = dir.join("data.xp3");
+        fs::write(&f, "head body").unwrap();
+        extend_file(&f, 9, b"head", b"HEAD", b"+tail").unwrap();
+        fs::write(stamp(&f), sum(b"HEAD body+shared")).unwrap(); // 0.2.2, over a shared translation
+        extend_file(&f, 9, b"head", b"HEAD", b"+more").unwrap();
+        assert_eq!(restore(&dir), Ok((1, 0)));
+        assert_eq!(fs::read(&f).unwrap(), b"head body");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_big_file_with_a_gap_before_our_part_is_no_update() {
+        let dir = temp_dir("extend_gap");
+        let f = dir.join("data.dat");
+        fs::write(&f, "head body").unwrap();
+        extend_file(&f, 16, b"head", b"HEAD", b"+tail").unwrap();
+        fs::remove_file(stamp(&f)).unwrap(); // as Kidoku 0.2.2 left it
+        extend_file(&f, 16, b"head", b"HEAD", b"+more").unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"HEAD body\0\0\0\0\0\0\0+more");
+        assert_eq!(restore(&dir), Ok((1, 0)));
+        assert_eq!(fs::read(&f).unwrap(), b"head body");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_big_file_over_an_installed_translation_is_still_ours() {
+        let dir = temp_dir("extend_stamped");
+        let f = dir.join("data.xp3");
+        fs::write(&f, "head body").unwrap();
+        replace_file(&f, b"HEAD body+shared").unwrap();
+        extend_file(&f, 9, b"head", b"HEAD", b"+tail").unwrap();
+        assert_eq!(restore(&dir), Ok((1, 0)));
+        assert_eq!(fs::read(&f).unwrap(), b"head body");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_an_update_put_in_place_of_ours_stays() {
+        let dir = temp_dir("restore_replaced");
+        let (ours_still, theirs) = (dir.join("english.pak"), dir.join("patch.pak"));
+        for p in [&ours_still, &theirs] {
+            add_with(p, &sum(b"English"), &mut |w| w.write_all(b"English").map_err(|e| e.to_string())).unwrap();
+        }
+        fs::write(&theirs, "the game's new patch").unwrap();
+        assert_eq!(restore(&dir), Ok((1, 1)));
+        assert!(!ours_still.exists());
+        assert_eq!(fs::read(&theirs).unwrap(), b"the game's new patch");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no mark or stamp stays");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_added_file_that_cant_go_keeps_its_mark() {
+        let dir = temp_dir("restore_held");
+        let added = dir.join("english.pak");
+        fs::create_dir(&added).unwrap(); // remove_file refuses a folder, as it does a file in use
+        fs::write(ours(&added), "").unwrap();
+        assert!(restore(&dir).unwrap_err().contains("english.pak"));
+        assert!(ours(&added).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
