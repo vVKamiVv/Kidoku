@@ -8,7 +8,6 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -26,6 +25,14 @@ const LANGUAGE: &str = "english";
 static LAST_REFRESH: AtomicUsize = AtomicUsize::new(0);
 /// The Characters rows were changed in the window and characters.txt doesn't have that yet.
 static TYPED: AtomicBool = AtomicBool::new(false);
+
+/// The folder whose characters, synopsis and descriptions the window shows. The Game box can hold
+/// another one, half typed or without a game, so what's edited is saved by this.
+static SHOWN: Mutex<PathBuf> = Mutex::new(PathBuf::new());
+
+fn shown() -> PathBuf {
+    std::path::absolute(&*SHOWN.lock().unwrap()).unwrap_or_default()
+}
 
 /// The clock as hh:mm:ss for the log: the standard library can't tell the time zone.
 #[cfg(windows)]
@@ -183,8 +190,7 @@ fn show_ready(ui: &AppWindow) {
     ui.set_status_text(ready(ui.get_server_state(), ui.get_models().row_count()).into());
 }
 
-/// `shown` is the folder the Characters list came from.
-fn detect_game(ui: &AppWindow, shown: &RefCell<PathBuf>) {
+fn detect_game(ui: &AppWindow) {
     // Explorer's "Copy as path" adds quotes, and no Windows path can hold one
     if ui.get_game().contains('"') {
         ui.set_game(ui.get_game().replace('"', "").into());
@@ -209,7 +215,8 @@ fn detect_game(ui: &AppWindow, shown: &RefCell<PathBuf>) {
     ui.set_offers(offers(engine.unwrap_or("")));
     ui.set_can_translate(ok);
     let status = ui.get_status_text();
-    if ok && !ui.get_running() {
+    let busy = ui.get_running() || ui.get_fetching(); // the status is about that
+    if ok && !busy {
         show_ready(ui);
     } else if !ok && (READY.contains(&status.as_str()) || status.starts_with("Done")) {
         // only these spoke for the folder that was here: a download or a failure still has to be read
@@ -218,19 +225,23 @@ fn detect_game(ui: &AppWindow, shown: &RefCell<PathBuf>) {
     }
     // reload for another folder only, but do that during a run too, or Translate would save the
     // old game's rows into this one
-    if ok && shown.borrow().as_path() != Path::new(&game) {
-        save_typed(ui, &shown.borrow());
-        shown.replace(PathBuf::from(&game));
-        // still unsaved here means no game was open when they were typed: they go to this one
-        let typed = if TYPED.load(Ordering::Relaxed) { characters(ui) } else { Vec::new() };
-        show_characters(ui, merged(typed, load_characters(Path::new(&game))));
-        show_links(ui, Path::new(&game));
-        show_game_data(ui, Path::new(&game));
+    if ok && *SHOWN.lock().unwrap() != Path::new(&game) {
+        save_typed(ui, &shown());
+        *SHOWN.lock().unwrap() = PathBuf::from(&game);
+        show_data(ui, Path::new(&game));
         ui.set_vndb_query(Path::new(&game).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()).into());
-        if !ui.get_running() {
+        if !busy {
             clear_progress(ui);
         }
     }
+}
+
+/// All of the Game Data tab. Rows typed and not saved yet stay, above the characters in the game's file.
+fn show_data(ui: &AppWindow, game: &Path) {
+    let typed = if TYPED.load(Ordering::Relaxed) { characters(ui) } else { Vec::new() };
+    show_characters(ui, merged(typed, load_characters(game)));
+    show_links(ui, game);
+    show_game_data(ui, game);
 }
 
 /// Rows changed in the window exist only there, so write them before they are replaced or it closes.
@@ -255,6 +266,12 @@ fn merged(mut rows: Vec<Character>, file: Vec<Character>) -> Vec<Character> {
 
 fn row_name(c: &Character) -> &str {
     Some(c.original.trim()).filter(|n| !n.is_empty()).unwrap_or(c.english.trim())
+}
+
+/// The names a run found: one it started with is no news, so it stays away if it was removed or
+/// renamed since.
+fn news(file: Vec<Character>, known: &[Character]) -> Vec<Character> {
+    file.into_iter().filter(|c| !known.iter().any(|k| row_name(k) == row_name(c))).collect()
 }
 
 /// Genders a run worked out, for the rows that have none.
@@ -317,7 +334,7 @@ fn game_folder(ui: &AppWindow) -> Option<PathBuf> {
 /// Fills the game's data in from VNDB, off the window's thread. Rows typed so far go to the file
 /// first, as that's what the import adds to.
 fn import_vndb(ui: &AppWindow) {
-    let Some(game) = game_folder(ui) else {
+    let Some(game) = game_folder(ui).filter(|g| *g == shown()) else {
         ui.set_status_text("Pick a game folder first.".into());
         return;
     };
@@ -327,14 +344,15 @@ fn import_vndb(ui: &AppWindow) {
     ui.set_importing(true);
     ui.set_status_text("Asking VNDB…".into());
     std::thread::spawn(move || {
-        let result = vntl::vndb::fetch(&query).and_then(|found| import_game_data(&game, &found));
+        let result = catch_panic(|| vntl::vndb::fetch(&query).and_then(|found| import_game_data(&game, &found)));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_importing(false);
             match result {
                 Ok(said) => {
-                    show_characters(&ui, load_characters(&game));
-                    show_links(&ui, &game);
-                    show_game_data(&ui, &game);
+                    // another game may have been picked meanwhile: this one's data waits in its file
+                    if game == shown() {
+                        show_data(&ui, &game);
+                    }
                     append_log(&ui, &said);
                     ui.set_status_text("Imported from VNDB  ·  check it on the Game Data tab.".into());
                 }
@@ -403,16 +421,18 @@ fn refresh_models(ui: &AppWindow) {
                     let listed: Vec<SharedString> = ids.iter().map(|i| i.as_str().into()).collect();
                     ui.set_models(ModelRc::new(VecModel::from(listed)));
                     let known = |name: &str| ids.iter().any(|i| i == name);
-                    ui.set_model(if known(&model) { model } else { ids.first().map_or("", |i| i.as_str()).into() });
+                    let first = ids.first().map_or("", |i| i.as_str());
+                    ui.set_model(if known(&model) { model } else if known(VN_MODEL) { VN_MODEL.into() } else { first.into() });
                     // menu images need a model that can see; VNTL models only read text
-                    let seeing = ids.iter().find(|i| !is_vntl(i)).map_or("", |i| i.as_str());
+                    let first = ids.iter().find(|i| !is_vntl(i)).map_or("", |i| i.as_str());
+                    let seeing = if known(IMAGE_MODEL) { IMAGE_MODEL } else { first };
                     ui.set_vision_model(if known(&vision) && !is_vntl(&vision) { vision } else { seeing.into() });
                     let seeing: Vec<SharedString> = std::iter::once(ui.get_same_as_image()).chain(ids.iter().filter(|i| !is_vntl(i)).map(|i| i.as_str().into())).collect();
                     ui.set_reading_choices(ModelRc::new(VecModel::from(seeing)));
                     ui.set_reading_model(if known(&reading) && !is_vntl(&reading) { reading } else { SharedString::new() });
                 }
                 Err(_) => {
-                    ui.set_server_text(format!("Can't reach {url}").into());
+                    ui.set_server_text(format!("Can't reach {url}  ·  is Ollama running?").into());
                     ui.set_server_state(3);
                 }
             }
@@ -470,7 +490,7 @@ fn pick_folder(set: impl Fn(SharedString)) {
 }
 
 /// A panic in the worker would skip the code that ends the run, leaving the window on "Working…".
-fn catch_panic(run: impl FnOnce() -> R<()>) -> R<()> {
+fn catch_panic<T>(run: impl FnOnce() -> R<T>) -> R<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|p| {
         let why = p.downcast_ref::<String>().map(String::as_str).or(p.downcast_ref::<&str>().copied()).unwrap_or("unknown");
         Err(format!("Internal error (a bug in the app, not your model): {why}"))
@@ -563,6 +583,7 @@ fn start(ui: &AppWindow, cancel: &Arc<AtomicBool>, memory: &Arc<AtomicUsize>) {
     // rows nobody changed are older than the file: a hand edit in it must survive this save
     let typed = TYPED.load(Ordering::Relaxed);
     let list = if typed { characters(ui) } else { load_characters(&o.game) };
+    let known = list.clone();
     match save_characters(&o.game, &list) {
         Ok(()) if typed => TYPED.store(false, Ordering::Relaxed),
         Ok(()) => show_characters(ui, list),
@@ -573,6 +594,7 @@ fn start(ui: &AppWindow, cancel: &Arc<AtomicBool>, memory: &Arc<AtomicUsize>) {
     refresh_models(ui); // a run reports nothing about the server, which may have started since the last check
     cancel.store(false, Ordering::Relaxed);
     ui.set_running(true);
+    ui.set_translating(true);
     clear_progress(ui);
     ui.set_status_text("Working…".into());
     append_log(ui, &format!("> translate {}", o.game.display()));
@@ -611,6 +633,7 @@ fn start(ui: &AppWindow, cancel: &Arc<AtomicBool>, memory: &Arc<AtomicUsize>) {
         let read_again = o.redump && (result.is_ok() || modified(&dump) != dump_was);
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_running(false);
+            ui.set_translating(false);
             ui.set_time_left("".into());
             if started_over {
                 ui.set_fresh(false);
@@ -621,7 +644,7 @@ fn start(ui: &AppWindow, cancel: &Arc<AtomicBool>, memory: &Arc<AtomicUsize>) {
             // a run, stopped or not, adds the names it found to the file. Rows edited meanwhile stay
             let rows = characters(&ui);
             let file = load_characters(&game);
-            let list = merged(with_found_genders(rows.clone(), &file), file);
+            let list = merged(with_found_genders(rows.clone(), &file), news(file, &known));
             show_links(&ui, &game); // a run is what first reads a Ren'Py game's script
             if list != rows {
                 show_characters(&ui, list); // only then: rebuilding takes the focus from a row
@@ -673,7 +696,7 @@ fn get_model(ui: &AppWindow, model: String) {
             let (title, size) = about(m);
             let said = if all { format!("Downloading {} of {}: {title} ({size})…", n + 1, todo.len()) } else { format!("Downloading {title} ({size})…") };
             let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status_text(said.into()));
-            result = fetch(&url, m, &shown);
+            result = catch_panic(|| fetch(&url, m, &shown));
             if result.is_err() {
                 break;
             }
@@ -738,15 +761,37 @@ fn save_log(ui: &AppWindow) {
     ui.set_status_text("Saving the log…".into());
     std::thread::spawn(move || {
         let text = format!("Kidoku {}\n{}\n{picked}\n\n{}\n", version_text(), vntl::usage::about_pc(&url), lines.join("\n"));
-        let text = match std::env::var("USERPROFILE") {
-            Ok(home) if !home.is_empty() => text.replace(&home, "%USERPROFILE%"),
-            _ => text,
-        };
+        let text = without_home(&text, &std::env::var("USERPROFILE").unwrap_or_default());
         let said = match std::fs::write(&path, text) {
             Ok(()) => format!("Saved the log as {}. Attach it to an issue on GitHub.", path.display()),
             Err(e) => format!("Couldn't save the log: {e}"),
         };
         let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status_text(said.into()));
+    });
+}
+
+/// `text` without the user's folder, which holds their name, however a path spells it.
+fn without_home(text: &str, home: &str) -> String {
+    if home.is_empty() {
+        return text.to_string();
+    }
+    let home = regex::escape(home).replace(r"\\", r"[\\/]");
+    let home = regex::RegexBuilder::new(&home).case_insensitive(true).build().expect("an escaped path");
+    home.replace_all(text, "%USERPROFILE%").into_owned()
+}
+
+/// Runs `work` off the window's thread with the window busy, then shows what came of it.
+fn in_background<T: Send + 'static>(ui: &AppWindow, status: &str, work: impl FnOnce() -> R<T> + Send + 'static,
+                                    show: impl FnOnce(&AppWindow, R<T>) + Send + 'static) {
+    ui.set_running(true);
+    ui.set_status_text(status.into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = catch_panic(work);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_running(false);
+            show(&ui, result);
+        });
     });
 }
 
@@ -780,24 +825,17 @@ fn share_translation(ui: &AppWindow, out: bool) {
             return;
         }
     }
-    let weak = ui.as_weak();
-    ui.set_running(true);
-    ui.set_status_text(if out { "Sharing the translation…" } else { "Installing the shared translation…" }.into());
-    std::thread::spawn(move || {
-        let result = if out { vntl::share::export(&game, &file) } else { vntl::share::install(&game, &file) };
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_running(false);
-            match result {
-                Ok(said) => {
-                    append_log(&ui, &said);
-                    ui.set_status_text(if out { "Translation shared." } else { "Shared translation installed." }.into());
-                }
-                Err(e) => {
-                    append_log(&ui, &e);
-                    ui.set_status_text(if out { "Sharing failed  ·  see the log below." } else { "Not installed  ·  see the log below." }.into());
-                }
-            }
-        });
+    let status = if out { "Sharing the translation…" } else { "Installing the shared translation…" };
+    let work = move || if out { vntl::share::export(&game, &file) } else { vntl::share::install(&game, &file) };
+    in_background(ui, status, work, move |ui, result| {
+        let failed = result.is_err();
+        append_log(ui, &result.unwrap_or_else(|e| e));
+        ui.set_status_text(match (out, failed) {
+            (true, false) => "Done  ·  translation shared.",
+            (true, true) => "Sharing failed  ·  see the log below.",
+            (false, false) => "Done  ·  shared translation installed.",
+            (false, true) => "Not installed  ·  see the log below.",
+        }.into());
     });
 }
 
@@ -843,27 +881,33 @@ fn remove_backups(ui: &AppWindow, game: &Path) {
     let answer = rfd::MessageDialog::new()
         .set_title("Remove translation")
         .set_description(format!(
-            "Put back the game's {} original file(s)?\n\nSaved progress in vntl_work is kept, so translating again is quick.",
-            files.len()
+            "Put back {} original file(s) in\n{}?\n\nSaved progress in vntl_work is kept, so translating again is quick.",
+            files.len(),
+            game.display()
         ))
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
-    if answer == rfd::MessageDialogResult::Yes {
-        match vntl::restore(game) {
-            Ok((n, kept)) => {
-                append_log(ui, &format!("Restored {n} original file(s)."));
-                if kept > 0 {
-                    append_log(ui, &format!(
-                        "{kept} file(s) changed after vntl wrote them, probably by a game update, so they stay as they are. \
-                         Their older originals are kept as *.vntl-orig.old-N."
-                    ));
-                }
-                ui.set_status_text("Translation removed.".into());
-                clear_progress(ui);
-            }
-            Err(e) => append_log(ui, &e),
-        }
+    if answer != rfd::MessageDialogResult::Yes {
+        return;
     }
+    let game = game.to_path_buf();
+    in_background(ui, "Putting the original files back…", move || vntl::restore(&game), |ui, result| match result {
+        Ok((n, kept)) => {
+            append_log(ui, &format!("Restored {n} original file(s)."));
+            if kept > 0 {
+                append_log(ui, &format!(
+                    "{kept} file(s) changed after Kidoku wrote them, probably by a game update, so they stay as they are. \
+                     Any older originals are kept as *.vntl-orig.old-N."
+                ));
+            }
+            ui.set_status_text("Translation removed.".into());
+            clear_progress(ui);
+        }
+        Err(e) => {
+            append_log(ui, &e);
+            ui.set_status_text("Not all removed: close the game and try again  ·  see the log below.".into());
+        }
+    });
 }
 
 /// Delete `files`: how many went, and why the others didn't. The manifest goes last and only if
@@ -885,23 +929,17 @@ fn delete_files(files: &mut [PathBuf]) -> (usize, Vec<String>) {
 }
 
 fn remove(ui: &AppWindow) {
-    let game = PathBuf::from(ui.get_game().trim());
+    let Some(game) = game_folder(ui) else {
+        ui.set_status_text("Pick a game folder first.".into());
+        return;
+    };
     if detect(&game) != "renpy" {
         return remove_backups(ui, &game);
     }
     let tl = tl_dir(&game, LANGUAGE);
-    let mut files: Vec<PathBuf> = Vec::new();
-    for dir in [tl.clone(), game.join("game")] {
-        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if (dir == tl && name.starts_with("vntl_")) || name.starts_with("zz_vntl_dump.rpy") {
-                files.push(e.path());
-            }
-        }
-    }
-    // images/fonts copied from an official translation
-    let manifest = fs::read_to_string(tl.join("vntl_files.txt")).unwrap_or_default();
-    files.extend(manifest.lines().filter(|l| !l.is_empty()).map(|rel| tl.join(rel)).filter(|p| p.is_file()));
+    let mut files = vntl::share::added(&game);
+    let scripts = fs::read_dir(game.join("game")).into_iter().flatten().flatten();
+    files.extend(scripts.filter(|e| e.file_name().to_string_lossy().starts_with("zz_vntl_dump.rpy")).map(|e| e.path()));
     if files.is_empty() {
         rfd::MessageDialog::new().set_title("Remove translation").set_description("There is no Kidoku translation in this game.").show();
         return;
@@ -1061,7 +1099,7 @@ fn wire_updates(ui: &AppWindow) {
         let weak = ui.as_weak();
         std::thread::spawn(move || {
             let shown = progress_bar(weak.clone());
-            let result = fetch(&release, &shown).and_then(|setup| hand_over(&setup, &program));
+            let result = catch_panic(|| fetch(&release, &shown).and_then(|setup| hand_over(&setup, &program)));
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 ui.set_fetching(false);
                 clear_progress(&ui);
@@ -1131,22 +1169,22 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let cancel = Arc::new(AtomicBool::new(false));
     let memory = Arc::new(AtomicUsize::new(0)); // what the running translation reads for each line
-    let shown = Rc::new(RefCell::new(PathBuf::new()));
 
-    let (w, s) = (ui.as_weak(), shown.clone());
-    ui.on_game_edited(move || detect_game(&w.unwrap(), &s));
-    let (w, s) = (ui.as_weak(), shown.clone());
+    let w = ui.as_weak();
+    ui.on_game_edited(move || detect_game(&w.unwrap()));
+    let w = ui.as_weak();
     ui.on_browse_game(move || {
         let ui = w.unwrap();
         // picking a folder always reloads its list; cancelling leaves everything as it is
         pick_folder(|d| {
             ui.set_game(game_root(Path::new(d.as_str())).display().to_string().into());
-            save_typed(&ui, &s.borrow());
-            let old = s.take();
-            detect_game(&ui, &s);
+            save_typed(&ui, &shown());
+            let old = std::mem::take(&mut *SHOWN.lock().unwrap());
+            detect_game(&ui);
             // a folder that can't be translated loads nothing, so the rows are still the old game's
-            if s.borrow().as_os_str().is_empty() {
-                s.replace(old);
+            let mut now = SHOWN.lock().unwrap();
+            if now.as_os_str().is_empty() {
+                *now = old;
             }
         });
     });
@@ -1186,8 +1224,10 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_import_vndb(move || import_vndb(&w.unwrap()));
     let w = ui.as_weak();
     ui.on_synopsis_edited(move |text| {
-        let ui = w.unwrap();
-        let Some(game) = game_folder(&ui) else { return };
+        let (ui, game) = (w.unwrap(), shown());
+        if game.as_os_str().is_empty() {
+            return;
+        }
         if let Err(e) = save_synopsis(&game, &text) {
             append_log(&ui, &format!("Couldn't save the synopsis: {e}"));
         }
@@ -1196,14 +1236,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_about_picked(move |name| {
         let ui = w.unwrap();
         ui.set_about_name(name);
-        if let Some(game) = game_folder(&ui) {
-            show_game_data(&ui, &game);
-        }
+        show_game_data(&ui, &shown());
     });
     let w = ui.as_weak();
     ui.on_about_edited(move |text| {
-        let ui = w.unwrap();
-        let Some(game) = game_folder(&ui) else { return };
+        let (ui, game) = (w.unwrap(), shown());
         let list = load_characters(&game);
         let Some(c) = list.iter().find(|c| label(c) == ui.get_about_name().as_str()) else { return };
         if let Err(e) = save_description(&game, &c.original, &text) {
@@ -1212,8 +1249,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let w = ui.as_weak();
     ui.on_link_flipped(move |i| {
-        let ui = w.unwrap();
-        let Some(game) = game_folder(&ui) else { return };
+        let (ui, game) = (w.unwrap(), shown());
         let Some(link) = ui.get_links().row_data(i as usize) else { return };
         match set_unlinked(&game, &link.original, !link.broken) {
             Ok(()) => show_links(&ui, &game),
@@ -1253,13 +1289,13 @@ fn main() -> Result<(), slint::PlatformError> {
 
     ui.set_all_picks(ModelRc::new(VecModel::from(vec![SharedString::from(VN_MODEL), IMAGE_MODEL.into(), READING_MODEL.into()])));
     load_settings(&ui);
-    detect_game(&ui, &shown);
+    detect_game(&ui);
     show_offers(&ui, &[]);
     refresh_models(&ui);
     #[cfg(windows)]
     wire_updates(&ui);
     let result = ui.run();
-    save_typed(&ui, &shown.borrow());
+    save_typed(&ui, &shown());
     save_settings(&ui);
     result
 }
@@ -1359,9 +1395,25 @@ mod tests {
 
     #[test]
     fn a_panic_ends_the_run_as_an_error_with_its_text() {
-        assert!(catch_panic(|| panic!("bad {}", "table")).unwrap_err().contains("bad table"));
-        assert!(catch_panic(|| panic!("plain")).unwrap_err().contains("plain"));
-        assert_eq!(catch_panic(|| Err("no model".into())), Err("no model".to_string()));
+        assert!(catch_panic::<()>(|| panic!("bad {}", "table")).unwrap_err().contains("bad table"));
+        assert!(catch_panic::<()>(|| panic!("plain")).unwrap_err().contains("plain"));
+        assert_eq!(catch_panic::<()>(|| Err("no model".into())), Err("no model".to_string()));
+    }
+
+    #[test]
+    fn a_name_removed_or_changed_during_a_run_doesnt_come_back() {
+        let c = |original: &str| Character { original: original.into(), ..Default::default() };
+        let at_start = [c("ハナ"), c("ケン"), c("ユキ")];
+        let rows = vec![c("ハナ"), c("ケンジ")]; // ユキ removed, ケン renamed
+        let file = vec![c("ハナ"), c("ケン"), c("ユキ"), c("ソラ")]; // the run found ソラ
+        assert_eq!(merged(rows, news(file, &at_start)), [c("ハナ"), c("ケンジ"), c("ソラ")]);
+    }
+
+    #[test]
+    fn a_saved_log_never_holds_the_users_folder() {
+        let text = r"C:\Home\Sam\Games, c:\home\sam\x, C:/Home/Sam/y, D:\Games";
+        assert_eq!(without_home(text, r"C:\Home\Sam"), r"%USERPROFILE%\Games, %USERPROFILE%\x, %USERPROFILE%/y, D:\Games");
+        assert_eq!(without_home("as it is", ""), "as it is");
     }
 
     #[test]
