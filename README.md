@@ -110,15 +110,7 @@ Get-FileHash "$HOME\Downloads\Kidoku-Setup.exe"
 
 The code under **Hash** should match the one for `Kidoku-Setup.exe` on the release page, capitals aside.
 
-To build it yourself instead, get [Rust](https://rustup.rs), the current stable version:
-
-```bash
-git clone https://github.com/vVKamiVv/Kidoku.git
-cd Kidoku/app
-cargo build --release
-```
-
-Then open **Kidoku.bat** in the main folder. In `app`, `cargo test` runs the tests, and `release.bat` builds the release files.
+To build it yourself instead, see [For developers](#8-for-developers).
 
 **Update it**
 
@@ -169,7 +161,7 @@ Corrections it makes are remembered for every game. The [guidebook](https://gith
 
 ## `>>6` Command line
 
-Kidoku also works from a terminal, with `vntl.exe` from the [latest release](https://github.com/vVKamiVv/Kidoku/releases/latest). `<game>` is the game's folder.
+Kidoku also works from a terminal, with `vntl.exe` from the [latest release](https://github.com/vVKamiVv/Kidoku/releases/latest). `<game>` is the game's folder. The options for `translate` are in the [guidebook](https://github.com/vVKamiVv/Kidoku/wiki/Command-line).
 
 ```bash
 vntl detect <game>
@@ -178,7 +170,7 @@ vntl write <game>
 ```
 
 <details>
-<summary><b>The commands and main options</b></summary>
+<summary><b>The commands</b></summary>
 
 | Command | What it does |
 |---|---|
@@ -189,26 +181,8 @@ vntl write <game>
 | `share <game> <file>` | Puts the game's translation in a `.kidoku` file for another PC |
 | `install <game> <file>` | Installs a `.kidoku` file made on another PC, over the same version of the game |
 | `fit <game> <image>` | Measures the message box from a screenshot of a long line. Run `write` next to rewrap the text |
-| `pull [model]` | Downloads a model into Ollama, VNTL Llama 8B by default. `pull meikiocr` gets the text reader, `pull lama` the inpainting model |
+| `pull [model]` | Downloads a model into Ollama, VNTL Llama 8B by default. `pull meikiocr` gets the text reader, `pull lama` the inpainting model, which fills in the picture behind repainted text |
 | `vndb <game> [title or id]` | Fills in the synopsis, characters and descriptions from VNDB |
-
-| `translate` option | What it does |
-|---|---|
-| `--model <name>` | The model to translate with |
-| `--url <address>` | The model server, Ollama by default |
-| `--history <6-24>` | Earlier lines a VNTL model sees |
-| `--vision-model <name>` | An image model, to read and repaint menu images |
-| `--reading-model <name>` | A model that reads menu images better, such as `qwen2.5vl:7b`. The image model still writes their English |
-| `--no-images` | Leaves menu images alone |
-| `--art` | Ren'Py: also paints English over text in artwork. Slow, and it can look edited |
-| `--reference <folder>` | A Ren'Py build with an official translation to copy from |
-| `--label <name>` | Only this Ren'Py scene |
-| `--file <name>` | Only this script or data file |
-| `--ui` | With `--label` or `--file`, also translates the interface |
-| `--fresh` | Starts over, setting the saved translations aside |
-| `--retranslate` | Unity: retranslates text the game already has |
-| `--redump` | Ren'Py: reads the script again after a game update |
-| `--lang <name>` | The language slot in the game, `english` by default |
 
 </details>
 
@@ -227,7 +201,37 @@ This repo holds no game files. Please use the app on games you own.
 
 Something went wrong? Press **Save log…** on the About page, then [open an issue](https://github.com/vVKamiVv/Kidoku/issues/new/choose) and attach the file. It lists your PC and models too.
 
-## `>>8` Credits and license
+## `>>8` For developers
+
+Get [Rust](https://rustup.rs), the current stable version, then run:
+
+```bash
+git clone https://github.com/vVKamiVv/Kidoku.git
+cd Kidoku/app
+cargo build --release
+```
+
+Open **Kidoku.bat** in the main folder to start what you built. In `app`, `cargo test` runs the tests, and `release.bat` builds the release files.
+
+- [How the code works](docs/how-the-code-works.md) explains how a game's text is read, translated and written back.
+- [Adding an engine](docs/adding-an-engine.md) lists the steps for supporting another one.
+- [Testing your changes](docs/testing-your-changes.md) covers the tests, and trying a change on a copy of a game.
+
+<details>
+<summary><b>Where things are</b></summary>
+
+| Where | What's there |
+|---|---|
+| `app/src/` | The code: engines, models, menu images, and the command line in `main.rs` |
+| `app/src/bin/vntl-gui.rs` | What the window does |
+| `app/ui/` | How the window looks, and its pixel art |
+| `app/renpy/` | The script that runs inside a Ren'Py game and lists its lines |
+| `app/testdata/` | Small files for the tests |
+| `site/` | The website |
+
+</details>
+
+## `>>9` Credits and license
 
 Kidoku is free software under the [GNU General Public License, version 3](LICENSE). It builds on arc_unpacker, CrySirror, Slint, VNTL, meikiocr and others: [CREDITS.md](CREDITS.md) thanks them all.
 
