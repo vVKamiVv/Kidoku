@@ -274,6 +274,9 @@ pub fn read_serialized(raw: Vec<u8>) -> R<Serialized> {
         let entry = r.p;
         let start = if version >= 22 { r.i64()? as u64 } else { r.u32()? as u64 };
         let (size, ty) = (r.u32()? as usize, r.i32()? as usize);
+        if ty >= types.len() || data_offset.saturating_add(start).saturating_add(size as u64) > raw.len() as u64 {
+            return Err("damaged Unity file: an object lies outside it".into());
+        }
         objects.push(Obj { path_id, ty, start: (data_offset + start) as usize, size, entry });
     }
     Ok(Serialized { raw, version, le, data_offset: data_offset as usize, types, objects })
@@ -787,6 +790,17 @@ mod tests {
         pad(&mut o, 8);
         o.extend(PLAIN);
         o
+    }
+
+    #[test]
+    fn an_object_outside_the_file_is_refused() {
+        let whole = serialized(22, "T_ja", "ja", &[(5, "あ")]);
+        let row = read_serialized(whole.clone()).unwrap().objects[0].entry;
+        for (at, n) in [(row, 8), (row + 8, 4), (row + 12, 4)] { // its start, size and type
+            let mut b = whole.clone();
+            b[at..at + n].fill(0xFF);
+            assert!(read_serialized(b).is_err());
+        }
     }
 
     #[test]

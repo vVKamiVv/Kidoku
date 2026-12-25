@@ -150,9 +150,9 @@ impl Script {
         Ok(Script { encrypted, entry, marks, functions, code, ops })
     }
 
-    /// The string an instruction holds, with its size and terminator off.
+    /// The string an instruction holds, with its size and terminator off. One of size 0 has neither.
     pub fn string(&self, op: &Op) -> &[u8] {
-        &self.code[op.at + 4..op.end - 1]
+        self.code.get(op.at + 4..op.end - 1).unwrap_or_default()
     }
 
     /// The script as a file, with instructions replaced by `new` (by index), and every offset put right.
@@ -425,6 +425,13 @@ mod tests {
         let lines = Game::open(&dir).unwrap().lines();
         let shown: Vec<(Option<&str>, &str)> = lines.iter().map(|l| (l.1.as_deref(), l.2.as_str())).collect();
         assert_eq!(shown, [(None, "地の文です"), (Some("太郎"), "こんにちは"), (None, "いいえ")]);
+    }
+
+    #[test]
+    fn a_string_of_no_length_is_empty() {
+        let code = [STRING.to_le_bytes(), [0, 0]].concat();
+        let s = Script::read(&script(false, &code)).unwrap();
+        assert_eq!(s.string(&s.ops[0]), b"");
     }
 
     #[test]

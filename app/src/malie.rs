@@ -680,8 +680,7 @@ impl Game {
     }
 
     /// The new script goes on the end of the archive, and the index is pointed at it last, so a run
-    /// cut short leaves a game that still plays. shortcut: the archive can be many gigabytes, so this
-    /// neither reads it whole nor stamps it, and a game update isn't told from our own file.
+    /// cut short leaves a game that still plays.
     fn write(&mut self, game: &Path) -> R<()> {
         let bytes = self.exec.write();
         let item = &self.lib.items[self.script];

@@ -524,12 +524,11 @@ pub fn install(game: &Path, dump: &Dump, cache: &Cache, lang: &str) -> R<usize> 
 }
 
 pub fn install_with(game: &Path, dump: &Dump, cache: &Cache, lang: &str, check: impl Fn(&Path) -> R<()>) -> R<usize> {
-    let n = write_renpy(game, dump, cache, lang)?;
-    if let Err(e) = check(game) {
+    let done = write_renpy(game, dump, cache, lang).and_then(|n| check(game).map(|_| n));
+    if done.is_err() {
         remove_written(&tl_dir(game, lang));
-        return Err(e);
     }
-    Ok(n)
+    done
 }
 
 pub fn write_renpy(game: &Path, dump: &Dump, cache: &Cache, lang: &str) -> R<usize> {
@@ -581,7 +580,7 @@ pub fn write_renpy(game: &Path, dump: &Dump, cache: &Cache, lang: &str) -> R<usi
                     }
                     page += n;
                 }
-                lines.push(tpl.replace(TOKEN, &encode_say_string(&add_t(&part, &nv))));
+                lines.push(tpl.replace(TOKEN, &encode_say_string(&add_t(&part, &nv), it.what())));
             }
         }
         let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
@@ -621,7 +620,7 @@ pub fn write_renpy(game: &Path, dump: &Dump, cache: &Cache, lang: &str) -> R<usi
         let mut sorted: Vec<_> = strings.iter().collect();
         sorted.sort();
         let body: String =
-            sorted.iter().map(|(o, n)| format!("    old {}\n    new {}\n\n", q(o), q(&add_t(n, &nv)))).collect();
+            sorted.iter().map(|(o, n)| format!("    old {}\n    new {}\n\n", q(o), q(&escape_brackets(&add_t(n, &nv), o)))).collect();
         write("vntl_strings.rpy", format!("translate {lang} strings:\n\n{body}"))?;
     }
     write("vntl_language.rpy", format!("define config.language = \"{lang}\"\n{INPUT_RPY}"))?;
@@ -860,6 +859,30 @@ pub(crate) mod tests {
         assert!(out.contains("a \"\\nAaaa bbbb.") , "{out}");
         let s = read(tl_dir(&d, "english").join("vntl_strings.rpy"));
         assert!(s.contains("new \"Back to Title\"") && s.contains("new \"Settings\""));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_bracket_the_model_added_is_doubled_in_lines_and_strings() {
+        let d = tmp();
+        let dm = dump(json!({"blocks": [{"id": "b", "file": "game/10.rpyc", "line": 1,
+            "items": [{"tpl": "m \"@@VNTL@@\"", "who": "m", "what": "[pc]、起きて"}]}], "names": {}, "strings": []}));
+        let c = cache(json!({"lines": {"b#0": "[Hey, [pc], wake up"}, "strings": {"はい": "Yes {"}}));
+        write_renpy(&d, &dm, &c, "english").unwrap();
+        assert!(read(tl_dir(&d, "english").join("vntl_10.rpy")).contains("m \"[[Hey, [pc], wake up\""));
+        assert!(read(tl_dir(&d, "english").join("vntl_strings.rpy")).contains("new \"Yes {{\""));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_failed_write_takes_the_translation_out_too() {
+        let d = tmp();
+        let dm = dump(json!({"blocks": [{"id": "b", "file": "game/10.rpyc", "line": 1,
+            "items": [{"tpl": "m \"@@VNTL@@\"", "who": "m", "what": "起きて"}]}], "names": {}, "strings": []}));
+        let c = cache(json!({"lines": {"b#0": "Wake up"}, "strings": {"はい": "Yes"}}));
+        fs::create_dir_all(tl_dir(&d, "english").join("vntl_strings.rpy")).unwrap(); // so this file can't be written
+        assert!(install_with(&d, &dm, &c, "english", |_| Ok(())).is_err());
+        assert!(!tl_dir(&d, "english").join("vntl_10.rpy").exists());
         let _ = fs::remove_dir_all(d);
     }
 

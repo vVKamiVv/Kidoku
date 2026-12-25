@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
-use vntl::llm::{fetch, Chat, Pair, Server, VN_MODEL};
+use vntl::llm::{fetch, Chat, Pair, Server, IMAGE_MODEL, VN_MODEL};
 use vntl::pipeline::{script_engine, VNTL_HISTORY, translate, Event, Options};
 use vntl::renpy::{detect, extract, game_root, SUPPORTED};
 
@@ -36,7 +36,7 @@ enum Command {
         /// OpenAI-compatible server (Ollama, llama-server, LM Studio)
         #[arg(long, default_value = "http://127.0.0.1:11434")]
         url: String,
-        #[arg(long, default_value = "gemma3:12b")]
+        #[arg(long, default_value = VN_MODEL)]
         model: String,
         #[arg(long, default_value_t = 20)]
         batch: usize,
@@ -88,7 +88,7 @@ enum Command {
         image: PathBuf,
         #[arg(long, default_value = "http://127.0.0.1:11434")]
         url: String,
-        #[arg(long, default_value = "gemma3:12b")]
+        #[arg(long, default_value = IMAGE_MODEL)]
         vision_model: String,
     },
     /// Fill in the game's synopsis, characters and descriptions from VNDB (sends only the title)

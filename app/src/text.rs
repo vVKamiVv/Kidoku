@@ -22,6 +22,8 @@ re!(CJK, r"[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{1100}-\x{11ff}\x{3130}-\x{318f}
 re!(MARKUP, r"\{[^{}]*\}|\[[^\[\]]*\]");
 // Unity: Smart String placeholders and rich-text tags; [brackets] are plain text there
 re!(UNITY_MARKUP, r"\{[^{}]*\}|<[^<>]*>");
+// a doubled bracket, a tag, a variable (which can hold an index, as in `[bag[0]]`), or a lone bracket
+re!(BRACKET, r"\[\[|\{\{|\{[^{}]*\}|\[(?:[^\s\[\]]+(?:\[[^\[\]]*\])+)?[^\[\]]*\]|[\[{]");
 re!(VARS, r"\[[^\[\]]*\]");
 re!(TAGS, r"\{[^{}]*\}");
 re!(INTERP_FULL, r"\[([A-Za-z_][\w.]*)(?:!(\w+))?\]");
@@ -45,9 +47,26 @@ re!(META_REPLY, concat!(
     r"|(?:sure|certainly|of course)\b.*\btranslation\b|here(?:['’]?s| is) (?:the|your|my) (?:\w+ )?translation\b|translation:)"
 ));
 
-/// Same as renpy.translation.encode_say_string.
-pub fn encode_say_string(s: &str) -> String {
-    let s = s.replace('\\', "\\\\").replace('\n', "\\n").replace('"', "\\\"");
+/// Doubles an opening bracket that starts no {tag} or [variable], as in "[sigh": Ren'Py stops with an
+/// error where it finds one. An expression of the `original`'s stays, however deep its brackets go.
+pub fn escape_brackets(s: &str, original: &str) -> String {
+    let kept = |from: usize| {
+        let mut depth = 0;
+        let end = s[from..].char_indices().find_map(|(i, c)| {
+            depth += match c { '[' | '{' => 1, ']' | '}' => -1, _ => 0 };
+            (depth == 0).then_some(from + i + 1)
+        });
+        end.is_some_and(|end| original.contains(&s[from..end]))
+    };
+    BRACKET.replace_all(s, |c: &regex::Captures| {
+        let m = c.get(0).unwrap();
+        m.as_str().repeat(if m.len() == 1 && !kept(m.start()) { 2 } else { 1 })
+    }).into_owned()
+}
+
+/// Same as renpy.translation.encode_say_string, but for `escape_brackets`.
+pub fn encode_say_string(s: &str, original: &str) -> String {
+    let s = escape_brackets(s, original).replace('\\', "\\\\").replace('\n', "\\n").replace('"', "\\\"");
     let mut out = String::from("\"");
     let mut prev = None;
     for c in s.chars() {
@@ -140,13 +159,19 @@ pub fn ascii_punctuation(text: &str) -> String {
         .collect()
 }
 
-/// Shift-JIS bytes; what it can't hold becomes '?'.
+/// Shift-JIS bytes; what it can't hold becomes plain ASCII, as `ë` an `e`, or '?'.
 pub fn sjis(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for c in text.chars() {
         let mut buf = [0u8; 4];
-        let (bytes, _, unmappable) = SHIFT_JIS.encode(c.encode_utf8(&mut buf));
-        if unmappable { out.push(b'?') } else { out.extend_from_slice(&bytes) }
+        let c: &str = c.encode_utf8(&mut buf);
+        let (bytes, _, unmappable) = SHIFT_JIS.encode(c);
+        if !unmappable {
+            out.extend_from_slice(&bytes);
+            continue;
+        }
+        let plain = ascii_punctuation(c);
+        out.extend(if plain.is_ascii() && !plain.is_empty() { plain.as_bytes() } else { b"?" });
     }
     out
 }
@@ -264,6 +289,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn letters_shift_jis_lacks_lose_their_accents() {
+        assert_eq!(sjis("Noël – 太郎💧"), [b"No\x65l - ".as_slice(), &SHIFT_JIS.encode("太郎").0, b"?"].concat());
+    }
+
+    #[test]
     fn names_are_told_from_lines_of_text() {
         for name in ["太郎", "？？？", "クラスメイトA", "ＣＭの声"] {
             assert!(looks_like_name(name), "{name}");
@@ -275,7 +305,18 @@ mod tests {
 
     #[test]
     fn say_string_quoting() {
-        assert_eq!(encode_say_string("a \"b\"\\\nc  d"), r#""a \"b\"\\\nc \ d""#);
+        assert_eq!(encode_say_string("a \"b\"\\\nc  d", ""), r#""a \"b\"\\\nc \ d""#);
+        // a lone opening bracket is doubled; tags, values and brackets already doubled stay
+        for (text, code) in [("[sigh", "[[sigh"), ("[Hey [na]", "[[Hey [na]"), (":{ {i}a{/i}", ":{{ {i}a{/i}"), ("[ [a[0]] ]", "[[ [a[0]] ]")] {
+            assert_eq!(encode_say_string(text, ""), format!("\"{code}\""));
+        }
+        for text in ["{i}[na!t]{/i} ] }", "[[Save] {{x}", "[bag[0].name] [bag[i][na]]", "{size=[big]}A{/size}"] {
+            assert_eq!(encode_say_string(text, ""), format!("\"{text}\""));
+        }
+        // the game's own code stays, and only that
+        for code in ["[a[b[0]]]", "[len(a) + b[0]]", "[a if b[0] else c]"] {
+            assert_eq!(encode_say_string(&format!("[sigh {code}"), &format!("{code}だ")), format!("\"[[sigh {code}\""));
+        }
     }
 
     #[test]

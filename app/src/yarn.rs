@@ -137,6 +137,7 @@ fn code_starts(raw: &[u8]) -> Option<Vec<usize>> {
         return None;
     }
     let (table, size) = (word(raw, 8), word(raw, 12));
+    raw.get(word(raw, 20)..word(raw, 20) + word(raw, 24))?;
     let starts: Vec<usize> = raw.get(table..table + size)?.as_chunks::<4>().0.iter().map(|c| word(c, 0)).collect();
     (starts.len() == word(raw, 16) && starts.is_sorted() && starts.last() == Some(&word(raw, 24))).then_some(starts)
 }
@@ -170,20 +171,34 @@ impl Code {
     }
 }
 
+/// Which of `texts`, all Japanese and so 3 bytes or more, are anywhere in `raw`. One pass for all of
+/// them, as both can be big.
+fn held_by<'a>(raw: &[u8], texts: HashSet<&'a str>) -> HashSet<&'a str> {
+    let (mut out, mut by_start) = (HashSet::new(), HashMap::<&[u8], Vec<&str>>::new());
+    texts.into_iter().for_each(|t| by_start.entry(&t.as_bytes()[..3]).or_default().push(t));
+    for (p, start) in raw.windows(3).enumerate() {
+        if let Some(left) = by_start.get_mut(start) {
+            out.extend(left.extract_if(.., |t| raw[p..].starts_with(t.as_bytes())));
+        }
+    }
+    out
+}
+
 /// Which of `texts` are also the whole of a string nothing here translates, like an object's name:
 /// the code may find that object by it, so those stay.
 fn found_elsewhere(files: &[File], texts: &[&str]) -> HashSet<String> {
     let mut out = HashSet::new();
-    if texts.is_empty() {
-        return out;
-    }
-    let exact = |t: &str| (t.len() as u32).to_le_bytes().iter().chain(t.as_bytes()).map(|b| format!(r"\x{b:02x}")).collect::<String>();
-    let any = regex::bytes::Regex::new(&format!("(?s-u){}", texts.iter().map(|t| exact(t)).collect::<Vec<_>>().join("|"))).unwrap();
+    let texts: HashSet<&[u8]> = texts.iter().map(|t| t.as_bytes()).collect();
+    let Some(longest) = texts.iter().map(|t| t.len()).max() else { return out };
     for f in files {
         let ours: HashSet<(usize, usize)> = f.spots.iter().map(|s| (s.object, s.start)).collect();
         for (i, o) in f.file.objects.iter().enumerate().filter(|(_, o)| f.file.types[o.ty].class_id != TEXTURE) {
-            for hit in any.find_iter(f.file.data(o)).filter(|m| !ours.contains(&(i, m.start() + 4))) {
-                out.insert(String::from_utf8_lossy(&hit.as_bytes()[4..]).into_owned());
+            let blob = f.file.data(o);
+            for p in 4..blob.len() {
+                let n = word(blob, p - 4);
+                if n > 0 && n <= longest && let Some(t) = blob.get(p..p + n) && texts.contains(t) && !ours.contains(&(i, p)) {
+                    out.insert(String::from_utf8_lossy(t).into_owned());
+                }
             }
         }
     }
@@ -349,7 +364,6 @@ impl Game {
         let code_path = folder.join(CODE);
         let raw = if code_path.exists() { original(&code_path)? } else { Vec::new() };
         let starts = code_starts(&raw);
-        let unread = String::from_utf8_lossy(&raw).into_owned();
         let mut files = Vec::new();
         for (path, file) in read {
             let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -367,8 +381,7 @@ impl Game {
                 if name == LINES && *yarn {
                     spots.extend(strings(blob, after).iter().filter_map(|span| line_spot(&file_name, o.path_id, i, *span, &text(span))));
                 } else if name != FONT {
-                    // what code of an unknown layout holds may be a key it looks up, and can't change with it
-                    for span in strings(blob, after).iter().filter(|s| starts.is_some() || name.starts_with(SHOWN) || !unread.contains(&text(s))) {
+                    for span in &strings(blob, after) {
                         let body = text(span);
                         spots.push(Spot { object: i, start: span.0, end: span.1, key: format!("asset:{body}"), who: None, mark: String::new(), body, line: false });
                     }
@@ -378,6 +391,12 @@ impl Game {
         }
         if !files.iter().flat_map(|f| &f.spots).any(|s| s.line) {
             return Err("This Unity game keeps its text some other way: only Unity's Localization package and Yarn Spinner are supported so far.".into());
+        }
+        if starts.is_none() {
+            // what code of an unknown layout holds may be a key it looks up, and can't change with it
+            let bodies: HashSet<String> = files.iter().flat_map(|f| &f.spots).filter(|s| !s.line).map(|s| s.body.clone()).collect();
+            let held = held_by(&raw, bodies.iter().map(String::as_str).collect());
+            files.iter_mut().for_each(|f| f.spots.retain(|s| s.line || f.labels.contains(&s.object) || !held.contains(s.body.as_str())));
         }
         let code = starts.map(|starts| Code { path: code_path, raw, starts });
         let code_text: Vec<(usize, String)> = code.iter().flat_map(|c| (0..c.starts.len() - 1).filter_map(move |i| {
@@ -683,6 +702,24 @@ mod tests {
 
         crate::restore(&dir).unwrap();
         assert_eq!(fs::read(&path).unwrap(), code(&ALL));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn code_whose_strings_run_past_the_file_is_not_the_known_layout() {
+        let mut raw = code(&["鍵の言葉"]);
+        assert!(code_starts(&raw).is_some());
+        raw[20..24].fill(0xFF);
+        assert!(code_starts(&raw).is_none());
+    }
+
+    #[test]
+    fn any_amount_of_code_text_is_looked_for_in_the_objects() {
+        let texts: Vec<String> = (0..2500).map(|i| format!("{i}{}", "字".repeat(95))).collect();
+        let dir = game();
+        fs::write(dir.join("Sample_Data/level1"), assets(&[(30, 1, { let mut b = vec![1]; string(&mut b, &texts[7]); b })])).unwrap();
+        let files = Game::open(&dir).unwrap().files;
+        assert_eq!(found_elsewhere(&files, &texts.iter().map(String::as_str).collect::<Vec<_>>()), HashSet::from([texts[7].clone()]));
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -165,9 +165,9 @@ fn decompress(b: &[u8]) -> R<Vec<u8>> {
     if u32_at(b, 0)? != 0xff43_5031 {
         return Err(BAD.into());
     }
-    let wide = b[4] & 1 == 0;
     let size = u32_at(b, 8)? as usize;
-    let (mut out, mut p) = (Vec::with_capacity(size), 12);
+    let wide = b[4] & 1 == 0;
+    let (mut out, mut p) = (Vec::new(), 12);
     let next = |p: &mut usize| {
         *p += 1;
         b.get(*p - 1).copied().ok_or(BAD)
@@ -188,7 +188,7 @@ fn decompress(b: &[u8]) -> R<Vec<u8>> {
                 break;
             }
             for _ in 0..count + 1 {
-                node[0][i] = next(&mut p)?;
+                *node[0].get_mut(i).ok_or(BAD)? = next(&mut p)?;
                 if node[0][i] as usize != i {
                     node[1][i] = next(&mut p)?;
                 }
@@ -212,6 +212,10 @@ fn decompress(b: &[u8]) -> R<Vec<u8>> {
             } else {
                 stack.push(node[1][index as usize]);
                 stack.push(node[0][index as usize]);
+            }
+            // pairs that lead back to themselves never end
+            if out.len() > size || stack.len() > 256 {
+                return Err(BAD.into());
             }
         }
     }
@@ -498,9 +502,10 @@ pub fn install(game: &Path, line: &dyn Fn(&str) -> Option<String>, name: &dyn Fn
             continue;
         }
         let out = pack.with(&original(path)?, &new)?;
-        let check = path.with_extension("vntl-new");
-        fs::write(&check, &out).map_err(|e| e.to_string())?;
+        // not `.vntl-new`, which marks a file as wholly ours
+        let check = path.with_extension("vntl-check");
         let read_back = (|| {
+            fs::write(&check, &out).map_err(|e| e.to_string())?;
             let mut f = fs::File::open(&check).map_err(|e| e.to_string())?;
             let back = Pack::open(&mut f)?;
             new.iter().try_for_each(|(i, bytes)| {
@@ -584,6 +589,36 @@ mod tests {
             crypt(&mut b, &item, 0x1234, None, false);
             assert_eq!(b, plain);
         }
+    }
+
+    #[test]
+    fn damaged_packed_data_is_refused() {
+        let head = [0x31, 0x50, 0x43, 0xff, 1, 0, 0, 0, 1, 0, 0, 0];
+        assert!(decompress(&head[..4]).is_err());
+        // a table that goes on past its 256 bytes
+        let long = [&head[..], &[0, 0, 127], &(1..=128).collect::<Vec<u8>>(), &[127], &(129..=255).collect::<Vec<u8>>(), &[0]].concat();
+        assert!(decompress(&long).is_err());
+        // two bytes that stand for each other, before or after one that stands for itself
+        for pairs in [[2, 0, 1, 0], [0, 2, 0, 1]] {
+            let endless = [&head[..], &[0, 0, 1], &pairs, &[255, 131, 251, 1, 0, 1]].concat();
+            assert!(decompress(&endless).is_err());
+        }
+    }
+
+    #[test]
+    fn the_file_a_pack_is_checked_in_never_stays() {
+        let dir = game(&[("one.s", &script("地の文です\n"))]);
+        let check = dir.join("GameData/data0.vntl-check");
+        fs::write(&check, "").unwrap();
+        let mut perms = fs::metadata(&check).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&check, perms).unwrap(); // so it can't be written
+        let write = || install(&dir, &|_| Some("English".to_string()), &|_| None);
+        assert!(write().is_err());
+        assert!(!check.exists());
+        assert_eq!(write(), Ok(1));
+        assert!(!check.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

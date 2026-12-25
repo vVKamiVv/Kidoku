@@ -7,7 +7,7 @@ use crate::liar::{self, Image};
 use crate::llm::{parse_numbered, Chat};
 use crate::ocr::{Area, Reader};
 use crate::pipeline::Event;
-use crate::reference::{archive_files, read_game_file};
+use crate::reference::{archive_files, read_game_file, Packed};
 use crate::renpy::{load_json, save_json, tl_dir};
 use crate::{artemis, bgi, g00, rpgmaker, siglus};
 use crate::text::JA;
@@ -15,6 +15,8 @@ use crate::{files_under, original, replace_file, R};
 use flate2::{write::ZlibEncoder, Compression, Crc};
 use fontdue::{Font, FontSettings};
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,11 +46,12 @@ const SHORT: &str = " [short]";
 /// What was read in each block of a game's menu pictures, and the labels' English, in vntl_work.
 const READS_FILE: &str = "image_reads.json";
 const LABELS_FILE: &str = "image_labels.txt";
+const WAITING_FILE: &str = "image_waiting.json";
 
 /// Those of a game's files that are there: without them, the next run reads and translates its menu
 /// pictures again.
 pub fn menu_files(game: &Path) -> Vec<PathBuf> {
-    [READS_FILE, LABELS_FILE].iter().map(|f| game.join("vntl_work").join(f)).filter(|p| p.is_file()).collect()
+    [READS_FILE, LABELS_FILE, WAITING_FILE].iter().map(|f| game.join("vntl_work").join(f)).filter(|p| p.is_file()).collect()
 }
 const MEMORY_HELP: &str = "# Menu labels whose English the story's model corrected, in any game: readings = English
 # Used again wherever a label reads the same, and shown to the model as examples. Lines starting with # are ignored.
@@ -117,7 +120,8 @@ fn flat_background(img: &Image) -> Option<u32> {
     let visible = img.px.iter().filter(|p| **p >> 24 != 255);
     let total = visible.clone().count();
     visible.for_each(|p| *count.entry(*p).or_insert(0usize) += 1);
-    let (bg, _) = count.into_iter().max_by_key(|(_, n)| *n)?;
+    // of colours as common, always the same one: a HashMap's order changes from run to run
+    let (bg, _) = count.into_iter().max_by_key(|&(p, n)| (n, p))?;
     // a face can be two near colours in a fine pattern
     let n = img.px.iter().filter(|p| **p >> 24 != 255 && near(**p, bg)).count();
     (n * 100 >= total * 35).then_some(bg)
@@ -615,25 +619,38 @@ fn text_width(font: &Font, text: &str, size: f32) -> f32 {
 /// there, 0.5 centres on it, 1 ends there.
 #[allow(clippy::too_many_arguments)]
 fn draw(img: &mut Image, font: &Font, text: &str, size: f32, anchor: f32, align: f32, cy: f32, fill: [i32; 3], stroke: Option<[i32; 3]>) -> R<()> {
-    let (w, h) = (img.w * SS, img.h * SS);
     let big = size * SS as f32;
-    let (mut cover, mut edge) = (vec![0u8; w * h], vec![0u8; w * h]);
     let width = text_width(font, text, big);
     let mut pen = anchor * SS as f32 - width * align;
     let line = font.horizontal_line_metrics(big).ok_or("the font has no line metrics")?;
     let baseline = cy * SS as f32 + (line.ascent + line.descent) / 2.0;
     let r = (2 * SS) as i32;
     let around: Vec<(i32, i32)> = (-r..=r).flat_map(|y| (-r..=r).map(move |x| (x, y))).filter(|(x, y)| x * x + y * y <= r * r).collect();
+    let mut glyphs = Vec::new();
     for c in text.chars() {
         let (m, bitmap) = font.rasterize(c, big);
-        let (left, top) = (pen as i32 + m.xmin, baseline as i32 - m.ymin - m.height as i32);
+        glyphs.push((pen as i32 + m.xmin, baseline as i32 - m.ymin - m.height as i32, m, bitmap));
+        pen += m.advance_width;
+    }
+    // the pixels of the picture the letters and their outline can reach, the only ones worked on: a
+    // label is a small part of a big picture
+    let reach = |sides: Vec<(i32, usize)>, most: usize| {
+        let lo = sides.iter().map(|s| s.0 - r).min().unwrap_or(0).max(0) as usize / SS;
+        let hi = (sides.iter().map(|s| s.0 + s.1 as i32 + r).max().unwrap_or(0).max(0) as usize).div_ceil(SS).min(most);
+        (lo.min(hi), hi)
+    };
+    let (x0, x1) = reach(glyphs.iter().map(|g| (g.0, g.2.width)).collect(), img.w);
+    let (y0, y1) = reach(glyphs.iter().map(|g| (g.1, g.2.height)).collect(), img.h);
+    let (w, h) = ((x1 - x0) * SS, (y1 - y0) * SS);
+    let (mut cover, mut edge) = (vec![0u8; w * h], vec![0u8; w * h]);
+    for (left, top, m, bitmap) in &glyphs {
         for gy in 0..m.height {
             for gx in 0..m.width {
                 let v = bitmap[gy * m.width + gx];
                 if v == 0 {
                     continue;
                 }
-                let (x, y) = (left + gx as i32, top + gy as i32);
+                let (x, y) = (left + gx as i32 - (x0 * SS) as i32, top + gy as i32 - (y0 * SS) as i32);
                 let put = |buf: &mut [u8], x: i32, y: i32| {
                     if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
                         let i = y as usize * w + x as usize;
@@ -646,13 +663,12 @@ fn draw(img: &mut Image, font: &Font, text: &str, size: f32, anchor: f32, align:
                 }
             }
         }
-        pen += m.advance_width;
     }
     let shrink = |buf: &[u8], x: usize, y: usize| -> f32 {
-        (0..SS).flat_map(|j| (0..SS).map(move |i| (i, j))).map(|(i, j)| buf[(y * SS + j) * w + x * SS + i] as f32).sum::<f32>() / (255 * SS * SS) as f32
+        (0..SS).flat_map(|j| (0..SS).map(move |i| (i, j))).map(|(i, j)| buf[((y - y0) * SS + j) * w + (x - x0) * SS + i] as f32).sum::<f32>() / (255 * SS * SS) as f32
     };
-    for y in 0..img.h {
-        for x in 0..img.w {
+    for y in y0..y1 {
+        for x in x0..x1 {
             let (e, c) = (shrink(&edge, x, y), shrink(&cover, x, y));
             if e > 0.0 {
                 over(&mut img.px[y * img.w + x], stroke.unwrap_or_default(), e);
@@ -716,7 +732,7 @@ fn repaint(part: &Part, labels: &[Option<&String>], font: &Font) -> R<Image> {
             *n.entry(*c).or_default() += 1;
             n
         });
-        let own = common.into_iter().max_by_key(|(_, n)| *n).map_or([0; 3], |(c, _)| c);
+        let own = common.into_iter().max_by_key(|&(c, n)| (n, c)).map_or([0; 3], |(c, _)| c);
         let fill = if clear || light_edge { own } else if outlined || luma < 128 { [255; 3] } else { [0; 3] };
         let (anchor, align, room) = place(part, labels, &sp, b);
         let stroke = if outlined { 4.0 } else { 0.0 };
@@ -781,7 +797,7 @@ fn spelled_names(reading: &str, names: &dyn Fn(&str) -> Option<String>) -> Optio
 /// the button's text and draw nothing, and the Latin font would draw Japanese as boxes.
 fn paintable(reply: &str, reading: &str) -> Option<String> {
     // " / " is the model's second guess, unless the label has a slash of its own, as セーブ／クイックセーブ
-    let first = reply.split("\\n").next()?;
+    let first = reply.trim().lines().next()?.split("\\n").next()?;
     let own = reading.contains('／') || reading.replace(BOTH, "").contains('/');
     let first = if own { first.trim() } else { first.split(" / ").next()?.trim() };
     // "Yes: Confirm" is the label and then what it does
@@ -958,7 +974,7 @@ fn paint_plate(part: &Part, jp: &str, name: &str, font: &Font) -> R<Image> {
     let right = if framed { (b.x0..b.x1).rev().find(|&x| !inked(x)).map_or(b.x1, |x| x + 1) } else { b.x1 };
     let mut colours: HashMap<u32, usize> = HashMap::new();
     (left..right).flat_map(|x| (b.y0..b.y1).map(move |y| y * w + x)).map(|i| part.img.px[i]).filter(|p| p >> 24 == 0).for_each(|p| *colours.entry(p).or_default() += 1);
-    let fill = colours.into_iter().max_by_key(|(_, n)| *n).map_or([255; 3], |(p, _)| rgb(p));
+    let fill = colours.into_iter().max_by_key(|&(p, n)| (n, p)).map_or([255; 3], |(p, _)| rgb(p));
 
     let mut out = part.img.clone();
     (0..out.h).flat_map(|y| (left..w).map(move |x| y * w + x)).for_each(|i| out.px[i] = part.bg);
@@ -1016,6 +1032,14 @@ pub fn paint_plates(game: &Path, names: &HashMap<String, (String, String)>) -> R
     Ok(painted)
 }
 
+/// What a stopped run leaves for the next to finish: readings not yet checked against the others on
+/// their screen, by their keys, and labels whose English is still to be checked and shortened, with it.
+#[derive(Default, Deserialize, Serialize)]
+struct Waiting {
+    reads: BTreeSet<String>,
+    labels: IndexMap<String, String>,
+}
+
 /// What every engine shares: reading, translating and repainting, one screen at a time.
 struct Job<'a> {
     game: PathBuf,
@@ -1032,8 +1056,10 @@ struct Job<'a> {
     cancel: &'a AtomicBool,
     reads_path: PathBuf,
     labels_path: PathBuf,
+    waiting_path: PathBuf,
     cached: IndexMap<String, Vec<String>>,
     labels: IndexMap<String, String>,
+    waiting: Waiting,
     font: Font,
     /// What the image model made of each picture of a label this run: many are drawn the same twice
     read_before: HashMap<Vec<u8>, String>,
@@ -1054,15 +1080,18 @@ impl<'a> Job<'a> {
     fn new(game: &Path, vision: &'a dyn Chat, report: &'a dyn Fn(Event), cancel: &'a AtomicBool) -> R<Self> {
         let work = game.join("vntl_work");
         std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-        let (reads_path, labels_path) = (work.join(READS_FILE), work.join(LABELS_FILE));
+        let (reads_path, labels_path, waiting_path) = (work.join(READS_FILE), work.join(LABELS_FILE), work.join(WAITING_FILE));
         let cached = if reads_path.exists() { load_json(&reads_path)? } else { IndexMap::new() };
         let labels = if labels_path.exists() { load_labels(&labels_path)? } else { IndexMap::new() };
+        let mut waiting = if waiting_path.exists() { load_json(&waiting_path)? } else { Waiting::default() };
+        // English changed in the file since then is the user's, and stays as they wrote it
+        waiting.labels.retain(|k, en| labels.get(k).is_some_and(|l| l == en.trim()));
         let font = bold_font()?;
         // tests draw their own fixtures and answer for the model, whatever this PC has installed
         let reader = if cfg!(test) { None } else { Reader::open().ok() };
         let memory_path = if cfg!(test) { work.join("label_memory.txt") } else { crate::app_folder("label_memory.txt") };
         let memory = if memory_path.exists() { load_labels(&memory_path)? } else { IndexMap::new() };
-        Ok(Job { game: game.to_path_buf(), matched: false, vision, reader, reader_only: false, vision_first: false, report, cancel, reads_path, labels_path, cached, labels, font, read_before: HashMap::new(), names: &|_| None, words: Vec::new(), people: Vec::new(), nearby: Vec::new(), memory, memory_path })
+        Ok(Job { game: game.to_path_buf(), matched: false, vision, reader, reader_only: false, vision_first: false, report, cancel, reads_path, labels_path, waiting_path, cached, labels, waiting, font, read_before: HashMap::new(), names: &|_| None, words: Vec::new(), people: Vec::new(), nearby: Vec::new(), memory, memory_path })
     }
 
     /// The text reader's reading, or the image model's if it saw nothing, the label runs down, or
@@ -1201,6 +1230,18 @@ impl<'a> Job<'a> {
         Ok(picked.unwrap_or(if junk { format!("{text}{BOTH}{seen}") } else { format!("{seen}{BOTH}{text}") }))
     }
 
+    /// Save the labels, and first those of them still waiting: were it cut short in between, the next
+    /// run would take English it can't find there for the user's.
+    fn keep_labels(&mut self) -> R<()> {
+        if !self.waiting.labels.is_empty() {
+            for (k, en) in self.waiting.labels.iter_mut() {
+                *en = self.labels.get(k).cloned().unwrap_or_default();
+            }
+            save_json(&self.waiting_path, &self.waiting)?;
+        }
+        save_labels(&self.labels_path, &self.labels)
+    }
+
     /// Get English for `todo`, each label on the picture named in `pictures`, a few pictures at a time:
     /// one bad reply can't sink a whole folder of images. A label left without any keeps its Japanese,
     /// and the next run asks again.
@@ -1225,7 +1266,7 @@ impl<'a> Job<'a> {
             let good: Vec<(String, String)> = chunk.iter().zip(&english).filter_map(|((k, _, _), e)| Some((k.clone(), paintable(e, k)?))).collect();
             missed += chunk.len() - good.len();
             self.labels.extend(good);
-            save_labels(&self.labels_path, &self.labels)?;
+            self.keep_labels()?;
         }
         if missed > 0 {
             (self.report)(Event::Log(format!("{missed} labels in {screen} stay in Japanese; run again to retry them.")));
@@ -1300,7 +1341,7 @@ impl<'a> Job<'a> {
             }
             write_labels(&self.memory_path, MEMORY_HELP, &self.memory)?;
         }
-        save_labels(&self.labels_path, &self.labels)
+        self.keep_labels()
     }
 
     /// Labels on one picture that read differently but got the same English, as 停止 and 一時停止 both
@@ -1352,7 +1393,7 @@ impl<'a> Job<'a> {
             let Some(new) = new.filter(|n| lower.is_some_and(|l| l.len() == n.len() && l.is_disjoint(&taken))) else { continue };
             self.labels.extend(keys.into_iter().zip(new));
         }
-        save_labels(&self.labels_path, &self.labels)
+        self.keep_labels()
     }
 
     /// Ask for shorter English for the labels in `long`, each to fit the characters given, kept beside
@@ -1408,95 +1449,9 @@ impl<'a> Job<'a> {
         Ok(drawn)
     }
 
-    /// The parts of one screen that got English: (index into `parts`, repainted image).
-    fn screen(&mut self, screen: &str, parts: &mut [Part]) -> R<Vec<(usize, Image)>> {
-        let mut groups: Vec<Group> = Vec::new();
-        // a reading is kept by where its block sits in its picture, so when blocks are found
-        // differently later, only those that moved are read again
-        let mut taken: HashMap<String, usize> = HashMap::new();
-        let keys: Vec<Vec<String>> = parts.iter().map(|p| p.blocks.iter().map(|b| {
-            let at = format!("{screen}|{}@{},{},{}x{}", p.name, p.at.0 + b.x0 as i32, p.at.1 + b.y0 as i32, b.x1 - b.x0, b.y1 - b.y0);
-            let n = taken.entry(at.clone()).or_default();
-            *n += 1;
-            if *n == 1 { at } else { format!("{at}#{n}") }
-        }).collect()).collect();
-        // what the image model reads, it reads well: only a near copy is taken as the same label
-        let alike = if self.vision_first { 96 } else { 80 };
-        for p in 0..parts.len() {
-            for (b, key) in keys[p].iter().enumerate() {
-                // one image never shows a label twice: its look-alikes are different words
-                let found = groups.iter().position(|g| g.first.0 != p && same_text(&parts[g.first.0].blocks[g.first.1], &parts[p].blocks[b], alike));
-                let id = match found {
-                    Some(id) => {
-                        groups[id].second.get_or_insert((p, b));
-                        id
-                    }
-                    None => {
-                        groups.push(Group { key: key.clone(), first: (p, b), second: None, reads: Vec::new() });
-                        groups.len() - 1
-                    }
-                };
-                parts[p].blocks[b].group = id;
-            }
-        }
-        (self.report)(Event::Log(format!("Reading {} labels in {screen}", groups.len())));
-        let mut split: Vec<(usize, usize, String)> = Vec::new();
-        let mut read_on: HashMap<usize, Vec<String>> = HashMap::new();
-        let mut fresh = Vec::new();
-        for (i, g) in groups.iter_mut().enumerate() {
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
-            }
-            // what a label says is read on each picture it's drawn on, its look-alike's too
-            self.nearby = read_on.get(&parts[g.first.0].entry).cloned().unwrap_or_default();
-            let pictures: Vec<usize> = [Some(g.first), g.second].into_iter().flatten().map(|(p, _)| parts[p].entry).collect();
-            let mut note = |reads: &[String]| pictures.iter().for_each(|e| read_on.entry(*e).or_default().extend(reads.iter().take(1).cloned()));
-            // a look-alike the image model reads differently is another label, as 右 beside 左
-            let other = g.second.filter(|_| self.vision_first).map(|(c, d)| (c, d, keys[c][d].clone()));
-            if let Some(r) = self.cached.get(&g.key) {
-                g.reads = r.clone();
-                note(r);
-                split.extend(other.filter(|o| self.cached.contains_key(&o.2)));
-                continue;
-            }
-            let (a, b) = g.first;
-            // a label with its own English printed under it, as 再生 over "play", needs no repaint
-            if self.english_under(&parts[a], &parts[a].blocks[b])? {
-                self.cached.insert(g.key.clone(), Vec::new());
-                save_json(&self.reads_path, &self.cached)?;
-                continue;
-            }
-            // a second look at the same text: the other state, or a different enlargement
-            let first = self.read(&parts[a], &parts[a].blocks[b], 4)?;
-            let mut second = match g.second {
-                Some((c, d)) => self.read(&parts[c], &parts[c].blocks[d], 4)?,
-                // the image model reads the same picture the same way twice
-                None if self.vision_first => String::new(),
-                None => self.read(&parts[a], &parts[a].blocks[b], 2)?,
-            };
-            if let Some((c, d, k)) = other.filter(|_| second != first && JA.is_match(&second)) {
-                // only when the picture bears that out: else it's the same label misread
-                let (own, theirs) = (second.split(BOTH).next().unwrap_or_default(), first.split(BOTH).next().unwrap_or_default());
-                let png = write_png(&block_image(&parts[c], &parts[c].blocks[d], 4))?;
-                if choose(self.vision, &png, own, theirs)?.as_deref() == Some(own) {
-                    self.cached.insert(k.clone(), std::mem::take(&mut second).split(BOTH).map(|t| clean(t.to_string())).collect());
-                    split.push((c, d, k));
-                }
-            }
-            // on a picture a guess at a shape won't come out the same twice, as a label will
-            let agreed = !self.reader_only || clean(first.clone()) == clean(second.clone());
-            let block = &parts[a].blocks[b];
-            g.reads = [first, second].iter().flat_map(|t| t.split(BOTH)).map(|t| clean(t.to_string())).filter(|t| agreed && JA.is_match(t) && fits(block, t)).collect();
-            let mut once = BTreeSet::new();
-            g.reads.retain(|r| once.insert(r.clone()));
-            // a reading that is another plus extra characters is that reading with junk on the end
-            let all = g.reads.clone();
-            g.reads.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o.as_str())));
-            note(&g.reads);
-            self.cached.insert(g.key.clone(), g.reads.clone());
-            save_json(&self.reads_path, &self.cached)?;
-            fresh.push(i);
-        }
+    /// Check the readings of the groups in `fresh` against the others on the screen, and keep what they
+    /// settle on.
+    fn settle_readings(&mut self, parts: &[Part], groups: &mut [Group], mut fresh: Vec<usize>) -> R<()> {
         // a label left between two readings takes a word another label on its picture was read as, a
         // letter or so off, unless the picture says otherwise: a small 彩度 read 移園 / 彩思 beside a
         // larger 彩度. A long reading looks across the screen, and takes the other word where the picture,
@@ -1505,6 +1460,9 @@ impl<'a> Job<'a> {
         // a label read several ways, one of which another label was read as alone, is that word
         fresh.sort_by_key(|&i| groups[i].reads.len() != 1);
         for &i in &fresh {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
             let entry = parts[groups[i].first.0].entry;
             // what the others were read as, less this label's own readings, which tell nothing
             let others = |here: bool| -> Vec<Vec<char>> {
@@ -1559,6 +1517,9 @@ impl<'a> Job<'a> {
             let entry = parts[groups[i].first.0].entry;
             let beside: Vec<String> = groups.iter().filter(|o| o.reads.len() == 1 && o.reads[0] != reading && parts[o.first.0].entry == entry).map(|o| o.reads[0].clone()).take(12).collect();
             for other in look_alikes(&reading) {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Err("Stopped".into());
+                }
                 if likelier(self.vision, &reading, &other, &beside)?.as_deref() == Some(other.as_str()) {
                     groups[i].reads = vec![other];
                     self.cached.insert(groups[i].key.clone(), groups[i].reads.clone());
@@ -1567,6 +1528,108 @@ impl<'a> Job<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The parts of one screen that got English: (index into `parts`, repainted image).
+    fn screen(&mut self, screen: &str, parts: &mut [Part]) -> R<Vec<(usize, Image)>> {
+        let mut groups: Vec<Group> = Vec::new();
+        // a reading is kept by where its block sits in its picture, so when blocks are found
+        // differently later, only those that moved are read again
+        let mut taken: HashMap<String, usize> = HashMap::new();
+        let keys: Vec<Vec<String>> = parts.iter().map(|p| p.blocks.iter().map(|b| {
+            let at = format!("{screen}|{}@{},{},{}x{}", p.name, p.at.0 + b.x0 as i32, p.at.1 + b.y0 as i32, b.x1 - b.x0, b.y1 - b.y0);
+            let n = taken.entry(at.clone()).or_default();
+            *n += 1;
+            if *n == 1 { at } else { format!("{at}#{n}") }
+        }).collect()).collect();
+        // what the image model reads, it reads well: only a near copy is taken as the same label
+        let alike = if self.vision_first { 96 } else { 80 };
+        for p in 0..parts.len() {
+            for (b, key) in keys[p].iter().enumerate() {
+                // one image never shows a label twice: its look-alikes are different words
+                let found = groups.iter().position(|g| g.first.0 != p && same_text(&parts[g.first.0].blocks[g.first.1], &parts[p].blocks[b], alike));
+                let id = match found {
+                    Some(id) => {
+                        groups[id].second.get_or_insert((p, b));
+                        id
+                    }
+                    None => {
+                        groups.push(Group { key: key.clone(), first: (p, b), second: None, reads: Vec::new() });
+                        groups.len() - 1
+                    }
+                };
+                parts[p].blocks[b].group = id;
+            }
+        }
+        (self.report)(Event::Log(format!("Reading {} labels in {screen}", groups.len())));
+        let mut split: Vec<(usize, usize, String)> = Vec::new();
+        let mut read_on: HashMap<usize, Vec<String>> = HashMap::new();
+        let mut fresh = Vec::new();
+        // each is kept as it's read, but checked against the others only once all are
+        let unread: Vec<String> = groups.iter().filter(|g| !self.cached.contains_key(&g.key)).map(|g| g.key.clone()).collect();
+        if !unread.is_empty() {
+            self.waiting.reads.extend(unread);
+            save_json(&self.waiting_path, &self.waiting)?;
+        }
+        for (i, g) in groups.iter_mut().enumerate() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            // what a label says is read on each picture it's drawn on, its look-alike's too
+            self.nearby = read_on.get(&parts[g.first.0].entry).cloned().unwrap_or_default();
+            let pictures: Vec<usize> = [Some(g.first), g.second].into_iter().flatten().map(|(p, _)| parts[p].entry).collect();
+            let mut note = |reads: &[String]| pictures.iter().for_each(|e| read_on.entry(*e).or_default().extend(reads.iter().take(1).cloned()));
+            // a look-alike the image model reads differently is another label, as 右 beside 左
+            let other = g.second.filter(|_| self.vision_first).map(|(c, d)| (c, d, keys[c][d].clone()));
+            if let Some(r) = self.cached.get(&g.key) {
+                g.reads = r.clone();
+                note(r);
+                split.extend(other.filter(|o| self.cached.contains_key(&o.2)));
+                if self.waiting.reads.contains(&g.key) {
+                    fresh.push(i);
+                }
+                continue;
+            }
+            let (a, b) = g.first;
+            // a label with its own English printed under it, as 再生 over "play", needs no repaint
+            if self.english_under(&parts[a], &parts[a].blocks[b])? {
+                self.cached.insert(g.key.clone(), Vec::new());
+                save_json(&self.reads_path, &self.cached)?;
+                continue;
+            }
+            // a second look at the same text: the other state, or a different enlargement
+            let first = self.read(&parts[a], &parts[a].blocks[b], 4)?;
+            let mut second = match g.second {
+                Some((c, d)) => self.read(&parts[c], &parts[c].blocks[d], 4)?,
+                // the image model reads the same picture the same way twice
+                None if self.vision_first => String::new(),
+                None => self.read(&parts[a], &parts[a].blocks[b], 2)?,
+            };
+            if let Some((c, d, k)) = other.filter(|_| second != first && JA.is_match(&second)) {
+                // only when the picture bears that out: else it's the same label misread
+                let (own, theirs) = (second.split(BOTH).next().unwrap_or_default(), first.split(BOTH).next().unwrap_or_default());
+                let png = write_png(&block_image(&parts[c], &parts[c].blocks[d], 4))?;
+                if choose(self.vision, &png, own, theirs)?.as_deref() == Some(own) {
+                    self.cached.insert(k.clone(), std::mem::take(&mut second).split(BOTH).map(|t| clean(t.to_string())).collect());
+                    split.push((c, d, k));
+                }
+            }
+            // on a picture a guess at a shape won't come out the same twice, as a label will
+            let agreed = !self.reader_only || clean(first.clone()) == clean(second.clone());
+            let block = &parts[a].blocks[b];
+            g.reads = [first, second].iter().flat_map(|t| t.split(BOTH)).map(|t| clean(t.to_string())).filter(|t| agreed && JA.is_match(t) && fits(block, t)).collect();
+            let mut once = BTreeSet::new();
+            g.reads.retain(|r| once.insert(r.clone()));
+            // a reading that is another plus extra characters is that reading with junk on the end
+            let all = g.reads.clone();
+            g.reads.retain(|r| !all.iter().any(|o| o != r && r.starts_with(o.as_str())));
+            note(&g.reads);
+            self.cached.insert(g.key.clone(), g.reads.clone());
+            save_json(&self.reads_path, &self.cached)?;
+            fresh.push(i);
+        }
+        self.settle_readings(parts, &mut groups, fresh)?;
         for (c, d, key) in split {
             let reads = self.cached[&key].clone();
             parts[c].blocks[d].group = groups.len();
@@ -1578,6 +1641,11 @@ impl<'a> Job<'a> {
         self.cached.retain(|k, _| !k.starts_with(&prefix) || used.contains(k));
         if self.cached.len() != before {
             save_json(&self.reads_path, &self.cached)?;
+        }
+        let before = self.waiting.reads.len();
+        self.waiting.reads.retain(|k| !k.starts_with(&prefix));
+        if self.waiting.reads.len() != before {
+            save_json(&self.waiting_path, &self.waiting)?;
         }
 
         let key = |g: &Group| g.reads.join(BOTH);
@@ -1620,11 +1688,26 @@ impl<'a> Job<'a> {
             }
         }
         let new: Vec<&Group> = groups.iter().filter(|g| !g.reads.is_empty() && !self.labels.contains_key(&key(g))).collect();
-        let todo: Vec<(String, usize, String)> = new.iter().map(|g| (key(g), room(g), hint(g))).collect();
+        let untranslated: Vec<(String, usize, String)> = new.iter().map(|g| (key(g), room(g), hint(g))).collect();
         let pictures: Vec<&str> = new.iter().map(|g| parts[g.first.0].name.as_str()).collect();
-        self.translate_labels(screen, &todo, &pictures)?;
+        // what the steps after the translation go over: with what a stopped run translated but didn't get to
+        self.waiting.labels.extend(untranslated.iter().map(|t| (t.0.clone(), String::new())));
+        let todo: Vec<(String, usize, String)> = groups.iter().filter(|g| self.waiting.labels.contains_key(&key(g))).map(|g| (key(g), room(g), hint(g))).collect();
+        self.translate_labels(screen, &untranslated, &pictures)?;
         self.check_with_story(&todo)?;
         self.tell_apart(parts, &groups, &todo)?;
+        let changed = self.fit_and_repaint(parts, &groups, &todo)?;
+        if !todo.is_empty() {
+            self.waiting.labels.retain(|k, _| todo.iter().all(|t| t.0 != *k));
+            save_json(&self.waiting_path, &self.waiting)?;
+        }
+        Ok(changed)
+    }
+
+    /// Give the labels in `todo` short English where the full one is too wide, and repaint every part
+    /// that has English: (index into `parts`, repainted image).
+    fn fit_and_repaint(&mut self, parts: &[Part], groups: &[Group], todo: &[(String, usize, String)]) -> R<Vec<(usize, Image)>> {
+        let key = |g: &Group| g.reads.join(BOTH);
         let samples: Vec<Sample> = groups.iter().filter(|g| !g.reads.is_empty()).take(SAMPLES).map(|g| sample(&parts[g.first.0].blocks[g.first.1], &g.reads[0])).collect();
         if !self.matched && !samples.is_empty() {
             self.font = matched_font(&self.game, "menus", &samples)?;
@@ -1735,12 +1818,13 @@ pub fn translate_menus(game: &Path, vision: &dyn Chat, report: &dyn Fn(Event), c
         }
         let bytes = liar::write_xfl(&entries);
         let back = liar::read_xfl(&bytes)?;
+        let back_lwgs: HashMap<usize, liar::Lwg> = lwgs.keys().filter_map(|&e| Some((e, liar::read_lwg(&back[e].data).ok()?))).collect();
         let intact = good.iter().all(|(entry, sprite, img)| {
             let data = match sprite {
-                Some(s) => liar::read_lwg(&back[*entry].data).ok().map(|l| l.sprites[*s].data.clone()),
-                None => Some(back[*entry].data.clone()),
+                Some(s) => back_lwgs.get(entry).map(|l| &l.sprites[*s].data),
+                None => Some(&back[*entry].data),
             };
-            data.and_then(|d| liar::read_wcg(&d).ok()).is_some_and(|i| i == **img)
+            data.and_then(|d| liar::read_wcg(d).ok()).is_some_and(|i| i == **img)
         });
         if back.len() != entries.len() || !intact {
             return Err(format!("the rebuilt {arc} did not read back correctly; nothing was written"));
@@ -1755,6 +1839,20 @@ pub fn translate_menus(game: &Path, vision: &dyn Chat, report: &dyn Fn(Event), c
     ))
 }
 
+/// A Ren'Py game's pictures, packed or loose, by their paths in game/: in gui/ and elsewhere. Those an
+/// official translation provides are left out; `ours` are the ones Kidoku put in `tl`.
+fn renpy_pictures(game: &Path, tl: &Path, packed: &Packed, ours: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    let mut paths: BTreeSet<String> = packed.keys().cloned().collect();
+    let (mut loose, root) = (Vec::new(), game.join("game"));
+    files_under(&root, &mut loose);
+    paths.extend(loose.iter().filter_map(|p| Some(p.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"))));
+    let wanted = |p: &String| {
+        let low = p.to_lowercase();
+        is_picture(&low) && !low.starts_with("tl/") && (ours.contains(p) || !tl.join(p).exists())
+    };
+    paths.into_iter().filter(wanted).partition(|p| p.to_lowercase().starts_with("gui/"))
+}
+
 /// The same for a Ren'Py game. Its images are plain files and a translation can override them, so
 /// nothing of the game's is changed: repainted copies go to game/tl/<lang>/. Images an official
 /// translation already provides are left alone.
@@ -1762,23 +1860,14 @@ pub fn translate_renpy_menus(game: &Path, lang: &str, vision: &dyn Chat, report:
     let mut job = Job::new(game, vision, report, cancel)?;
     let tl = tl_dir(game, lang);
     let ours_path = game.join("vntl_work").join("image_files.txt");
-    let ours: BTreeSet<String> = std::fs::read_to_string(&ours_path).unwrap_or_default().lines().map(String::from).collect();
+    let mut ours: BTreeSet<String> = std::fs::read_to_string(&ours_path).unwrap_or_default().lines().map(String::from).collect();
     let packed = archive_files(game)?;
-    let mut paths: BTreeSet<String> = packed.keys().cloned().collect();
-    let mut loose = Vec::new();
-    let root = game.join("game");
-    files_under(&root, &mut loose);
-    paths.extend(loose.iter().filter_map(|p| Some(p.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"))));
-    let wanted = |p: &&String| {
-        let low = p.to_lowercase();
-        is_picture(&low) && !low.starts_with("tl/") && (ours.contains(*p) || !tl.join(p).exists())
-    };
-    let (gui, pictures): (Vec<&String>, Vec<&String>) = paths.iter().filter(wanted).partition(|p| p.to_lowercase().starts_with("gui/"));
+    let (gui, pictures) = renpy_pictures(game, &tl, &packed, &ours);
 
     let mut parts = Vec::new();
     for path in gui {
-        let Some(img) = read_game_file(game, &packed, path).and_then(|d| button_image(&d)) else { continue };
-        parts.extend(scan(parts.len(), None, (0, 0), path.clone(), img));
+        let Some(img) = read_game_file(game, &packed, &path).and_then(|d| button_image(&d)) else { continue };
+        parts.extend(scan(parts.len(), None, (0, 0), path, img));
     }
     let mut changed: Vec<(String, Image)> = job.screen("gui", &mut parts)?.into_iter().map(|(i, img)| (parts[i].name.clone(), img)).collect();
 
@@ -1788,14 +1877,18 @@ pub fn translate_renpy_menus(game: &Path, lang: &str, vision: &dyn Chat, report:
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        let Some(img) = read_game_file(game, &packed, path).and_then(|d| read_picture(&d).ok()) else { continue };
-        parts.extend(picture_part(parts.len(), path.clone(), img));
+        let Some(img) = read_game_file(game, &packed, &path).and_then(|d| read_picture(&d).ok()) else { continue };
+        parts.extend(picture_part(parts.len(), path, img));
     }
+    let in_gui = changed.len();
     if !parts.is_empty() {
         job.reader_only = true;
         changed.extend(job.screen("pictures", &mut parts)?.into_iter().map(|(i, img)| (parts[i].name.clone(), img)));
     }
-    write_overrides(&tl, &ours_path, ours, &changed)?;
+    write_overrides(&tl, &ours_path, &mut ours, &changed)?;
+    // kept for translate_art too, which paints on top of these and puts its own in their place in tl/
+    let kept = changed[in_gui..].iter().map(|(name, img)| Ok((name.clone(), write_png(img)?))).collect::<R<Vec<_>>>()?;
+    artemis::keep_painted(game, &kept)?;
     Ok(format!(
         "Repainted {} menu images into game/tl/{lang}/ (read back OK; the game's own files are unchanged). \
          To correct a label, edit vntl_work/image_labels.txt and run again.",
@@ -1805,17 +1898,17 @@ pub fn translate_renpy_menus(game: &Path, lang: &str, vision: &dyn Chat, report:
 
 /// Put repainted images where Ren'Py takes them over the game's own, and keep count of them. They're
 /// always PNG, under the old name if that's a WebP, JPEG or AVIF: the engine goes by what's in a file.
-fn write_overrides(tl: &Path, ours_path: &Path, mut ours: BTreeSet<String>, changed: &[(String, Image)]) -> R<()> {
+fn write_overrides(tl: &Path, ours_path: &Path, ours: &mut BTreeSet<String>, changed: &[(String, Image)]) -> R<()> {
     // listed before they are written: an unlisted file looks official, and Remove would never find it
     ours.extend(changed.iter().map(|(name, _)| name.clone()));
     let list: String = ours.iter().map(|p| format!("{p}\n")).collect();
-    std::fs::write(ours_path, &list).map_err(|e| e.to_string())?;
+    crate::write_whole(ours_path, list.as_bytes()).map_err(|e| e.to_string())?;
     // lets "Remove translation" find them
     std::fs::create_dir_all(tl).map_err(|e| e.to_string())?;
     let manifest = tl.join("vntl_files.txt");
     let mut files: BTreeSet<String> = std::fs::read_to_string(&manifest).unwrap_or_default().lines().map(String::from).collect();
     files.extend(ours.iter().cloned());
-    std::fs::write(&manifest, files.iter().map(|p| format!("{p}\n")).collect::<String>()).map_err(|e| e.to_string())?;
+    crate::write_whole(&manifest, files.iter().map(|p| format!("{p}\n")).collect::<String>().as_bytes()).map_err(|e| e.to_string())?;
     for (name, img) in changed {
         let bytes = write_png(img)?;
         if read_png(&bytes).as_ref() != Ok(img) {
@@ -1823,7 +1916,7 @@ fn write_overrides(tl: &Path, ours_path: &Path, mut ours: BTreeSet<String>, chan
         }
         let out = tl.join(name);
         std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(&out, bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+        crate::write_whole(&out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     }
     Ok(())
 }
@@ -1883,25 +1976,19 @@ pub fn translate_art(game: &Path, lang: &str, vision: &dyn Chat, report: &dyn Fn
     let mut job = Job::new(game, vision, report, cancel)?;
     let tl = tl_dir(game, lang);
     let ours_path = game.join("vntl_work").join("image_files.txt");
-    let ours: BTreeSet<String> = std::fs::read_to_string(&ours_path).unwrap_or_default().lines().map(String::from).collect();
+    let mut ours: BTreeSet<String> = std::fs::read_to_string(&ours_path).unwrap_or_default().lines().map(String::from).collect();
     let packed = archive_files(game)?;
-    let mut paths: BTreeSet<String> = packed.keys().cloned().collect();
-    let (mut loose, root) = (Vec::new(), game.join("game"));
-    files_under(&root, &mut loose);
-    paths.extend(loose.iter().filter_map(|p| Some(p.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"))));
-    let wanted: Vec<String> = paths.into_iter().filter(|p| {
-        let low = p.to_lowercase();
-        is_picture(&low) && !low.starts_with("tl/") && !low.starts_with("gui/") && (ours.contains(p) || !tl.join(p).exists())
-    }).collect();
+    let (_, wanted) = renpy_pictures(game, &tl, &packed, &ours);
     let read = |path: &str| read_game_file(game, &packed, path).and_then(|d| read_picture(&d).ok());
-    // on top of what the menu step painted, if it painted this one
-    let painted = |path: &str| {
-        let own = if ours.contains(path) { std::fs::read(tl.join(path)).ok() } else { None };
-        own.and_then(|d| read_picture(&d).ok()).or_else(|| read(path))
+    // on top of what the menu step painted, if it painted this one and Remove translation hasn't taken
+    // it away; never what's in tl/ itself, which can be this step's own from an earlier run
+    let menus: HashMap<String, Vec<u8>> = artemis::painted(game)?.into_iter().collect();
+    let base = |path: &str| {
+        let own = menus.get(path).filter(|_| tl.join(path).exists());
+        own.and_then(|d| read_picture(d).ok()).or_else(|| read(path))
     };
-    let changed = job.paint_art(&wanted, &read, &painted)?;
-    write_overrides(&tl, &ours_path, ours, &changed)?;
-    Ok(format!("Painted English over {} pictures into game/tl/{lang}/ (the game's own files are unchanged). To correct one, edit vntl_work/image_labels.txt and run again.", changed.len()))
+    let painted = job.paint_art(&wanted, &read, &base, &mut |name, img| write_overrides(&tl, &ours_path, &mut ours, &[(name, img)]))?;
+    Ok(format!("Painted English over {painted} pictures into game/tl/{lang}/ (the game's own files are unchanged). To correct one, edit vntl_work/image_labels.txt and run again."))
 }
 
 /// The same for a Unity game with Yarn Spinner: what's repainted waits beside the translation, as the
@@ -1910,18 +1997,33 @@ pub fn translate_unity_art(game: &Path, vision: &dyn Chat, report: &dyn Fn(Event
     let mut job = Job::new(game, vision, report, cancel)?;
     let g = crate::yarn::Game::open(game)?;
     let read = |name: &str| g.picture(name);
-    let changed = job.paint_art(&g.pictures(), &read, &read)?;
-    let painted = changed.iter().map(|(name, img)| Ok((name.clone(), write_png(img)?))).collect::<R<Vec<_>>>()?;
-    artemis::keep_painted(game, &painted)?;
-    Ok(format!("Painted English over {} pictures. To correct one, edit vntl_work/image_labels.txt and run again.", painted.len()))
+    // where artemis::painted looks: one at a time, so a stopped run keeps what an earlier one painted
+    let dir = game.join("vntl_work").join("painted");
+    let mut now = BTreeSet::new();
+    let painted = job.paint_art(&g.pictures(), &read, &read, &mut |name, img| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap_or(&dir)).map_err(|e| e.to_string())?;
+        crate::write_whole(&path, &write_png(&img)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        now.insert(path);
+        Ok(())
+    })?;
+    // what an earlier run painted and this one didn't goes
+    let mut there = Vec::new();
+    files_under(&dir, &mut there);
+    for old in there.iter().filter(|p| !now.contains(*p)) {
+        std::fs::remove_file(old).map_err(|e| format!("{}: {e}", old.display()))?;
+    }
+    Ok(format!("Painted English over {painted} pictures. To correct one, edit vntl_work/image_labels.txt and run again."))
 }
 
 impl Job<'_> {
-    /// Looks through `wanted` for text, by what `read` gives, then paints English on what `base` gives.
-    /// Rows found are kept, so a stopped run carries on. Characters on nothing are skipped, as they
-    /// hold no text and their outlines read as letters.
-    fn paint_art(&mut self, wanted: &[String], read: &dyn Fn(&str) -> Option<Image>, base: &dyn Fn(&str) -> Option<Image>) -> R<Vec<(String, Image)>> {
-        let reader = Reader::open()?;
+    /// Looks through `wanted` for text, by what `read` gives, then paints English on what `base` gives,
+    /// and hands each to `done` to write before the next: a thousand pictures don't fit in memory.
+    /// Returns how many. Rows found are kept, so a stopped run carries on. Characters on nothing are
+    /// skipped, as they hold no text and their outlines read as letters.
+    fn paint_art(&mut self, wanted: &[String], read: &dyn Fn(&str) -> Option<Image>, base: &dyn Fn(&str) -> Option<Image>, done: &mut dyn FnMut(String, Image) -> R<()>) -> R<usize> {
+        // opened for the first picture not looked through yet
+        let reader = LazyCell::new(Reader::open);
         // LaMa where it's installed, and the plain fill if it isn't or won't load
         let painter = (inpaint::installed() && !cfg!(test)).then(Painter::open).and_then(|p| p.inspect_err(|e| (self.report)(Event::Log(format!("{e}; using the plain fill")))).ok());
         let rows_path = self.game.join("vntl_work").join("art_rows.json");
@@ -1939,6 +2041,7 @@ impl Job<'_> {
             let rows = match flat_background(&img) {
                 Some(CLEAR) => Vec::new(),
                 _ => {
+                    let reader = reader.as_ref().map_err(String::clone)?;
                     let mut kept = Vec::new();
                     for row in reader.rows(&img)?.into_iter().filter(|r| JA.is_match(&r.1)) {
                         if reader.agrees(&img, row.0, &row.1)? {
@@ -1961,17 +2064,21 @@ impl Job<'_> {
             .map(|(t, p)| ((t.clone(), t.chars().count() * 3, "text inside a picture of the story, such as a sign or a note; ".to_string()), p))
             .unzip();
         self.translate_labels("artwork", &todo, &pictures)?;
-        let mut changed = Vec::new();
+        let mut painted = 0;
         for path in wanted {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
             let rows: Vec<(Area, &String)> = seen.get(path).into_iter().flatten().filter_map(|(a, t)| Some((*a, self.labels.get(t)?))).collect();
             if rows.is_empty() {
                 continue;
             }
             let Some(mut img) = base(path) else { continue };
             paint_over(&mut img, &rows, &self.font, painter.as_ref())?;
-            changed.push((path.clone(), img));
+            done(path.clone(), img)?;
+            painted += 1;
         }
-        Ok(changed)
+        Ok(painted)
     }
 }
 
@@ -1981,7 +2088,7 @@ pub fn disown_images(work: &Path, files: &[String]) -> R<()> {
     let path = work.join("image_files.txt");
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
     let kept: String = text.lines().filter(|l| !files.iter().any(|f| f == l)).map(|l| format!("{l}\n")).collect();
-    std::fs::write(&path, kept).map_err(|e| e.to_string())
+    crate::write_whole(&path, kept.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// An image of any size, with only the blocks small enough to be labels if it's a big one.
@@ -2048,7 +2155,9 @@ fn papers(img: &Image) -> Vec<(u32, usize)> {
     // a share of what's drawn: a sheet can be mostly nothing
     let drawn = img.px.iter().filter(|p| **p >> 24 != 255).count();
     let paper = |(n, inside, edge, beside): (usize, usize, usize, usize)| n * 20 >= drawn && inside * 100 >= n * 40 && beside * 100 >= edge * 60;
-    count.into_iter().filter(|(_, c)| paper(*c)).filter_map(|(p, _)| Some((p, period(img, p)?))).collect()
+    let mut found: Vec<(u32, usize)> = count.into_iter().filter(|(_, c)| paper(*c)).filter_map(|(p, _)| Some((p, period(img, p)?))).collect();
+    found.sort(); // `under` takes the first that fits
+    found
 }
 
 /// How far along a row paper's pattern repeats: 2 for a plain strip.
@@ -2095,7 +2204,7 @@ fn period(img: &Image, paper: u32) -> Option<usize> {
                 last_end = Some(x);
             }
         }
-        let most = |m: &HashMap<usize, usize>| m.iter().max_by_key(|(_, n)| **n).map(|(k, _)| *k);
+        let most = |m: &HashMap<usize, usize>| m.iter().max_by_key(|&(k, n)| (n, k)).map(|(k, _)| *k);
         let (side, gap) = (most(&lengths)?, most(&gaps)?);
         (side == gap && (2..=32).contains(&side)).then_some(2 * side)
     })
@@ -2113,7 +2222,9 @@ fn stripes(img: &Image) -> Vec<(u32, u32)> {
     }
     let count = |p: u32| img.px.iter().filter(|q| **q == p).count();
     // a face's worth, not a few rows of a gradient
-    pairs.into_iter().filter(|(_, n)| *n >= 1000).map(|((a, b), _)| if count(a) >= count(b) { (a, b) } else { (b, a) }).collect()
+    let mut found: Vec<(u32, u32)> = pairs.into_iter().filter(|(_, n)| *n >= 1000).map(|((a, b), _)| if count(a) >= count(b) { (a, b) } else { (b, a) }).collect();
+    found.sort(); // the first pair a colour is in counts
+    found
 }
 
 /// The face colour of `stripe` that row `y` shows nearest `x`, where the repaint left it.
@@ -2296,7 +2407,7 @@ fn strip_marks(parts: &mut [Part], states: bool) {
         for b in part.blocks.iter_mut() {
             while let Some((next, mask, w, h)) = first_mark(b) {
                 let (mark, rest) = (colours(b, 0..w), colours(b, next..b.x1 - b.x0));
-                let Some((c, _)) = mark.into_iter().max_by_key(|(_, n)| *n) else { break };
+                let Some((c, _)) = mark.into_iter().max_by_key(|&(c, n)| (n, c)) else { break };
                 let total: usize = rest.values().sum();
                 let bw = b.x1 - b.x0;
                 let rest_h = (0..b.y1 - b.y0).filter(|&y| (next..bw).any(|x| b.mask[y * bw + x])).count();
@@ -2766,6 +2877,7 @@ mod tests {
         assert_eq!(paintable("Harém", "ハーレム").as_deref(), Some("Harem"), "no accent the label doesn't have");
         assert_eq!(paintable("Move painting left.", "絵を左へ").as_deref(), Some("Move painting left"), "nor a full stop");
         assert_eq!(paintable("Wait...", "待って…").as_deref(), Some("Wait..."), "but dots stay");
+        assert_eq!(paintable("\nQuick Save\nIt saves at once", "クイックセーブ").as_deref(), Some("Quick Save"), "nor a second line");
         assert_eq!(paintable("Café Noël", "Café Noël").as_deref(), Some("Café Noël"), "and those it has stay");
     }
 
@@ -3501,7 +3613,7 @@ mod tests {
     }
 
     #[test]
-    fn a_games_menu_files_are_the_reads_and_labels_it_has() {
+    fn a_games_menu_files_are_the_reads_labels_and_what_waits() {
         let game = std::env::temp_dir().join(format!("vntl_menu_files_{}", std::process::id()));
         std::fs::create_dir_all(game.join("vntl_work")).unwrap();
         assert!(menu_files(&game).is_empty(), "none before the menus are read");
@@ -3510,6 +3622,8 @@ mod tests {
         std::fs::write(&job.reads_path, "{}").unwrap();
         save_labels(&job.labels_path, &IndexMap::new()).unwrap();
         assert_eq!(menu_files(&game), [job.reads_path.clone(), job.labels_path.clone()]);
+        save_json(&job.waiting_path, &job.waiting).unwrap();
+        assert_eq!(menu_files(&game), [job.reads_path.clone(), job.labels_path.clone(), job.waiting_path.clone()]);
         std::fs::remove_dir_all(&game).unwrap();
     }
 
@@ -3675,6 +3789,301 @@ mod tests {
         disown_images(&work, &["gui/a.png".to_string()]).unwrap();
         assert_eq!(std::fs::read_to_string(work.join("image_files.txt")).unwrap(), "gui/b.png\n");
         std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
+    fn lists_and_pictures_are_replaced_whole_not_written_over() {
+        let work = std::env::temp_dir().join(format!("vntl_whole_{}", std::process::id()));
+        let (tl, list) = (work.join("tl"), work.join("image_files.txt"));
+        std::fs::create_dir_all(tl.join("gui")).unwrap();
+        // a second name for each file as it was: one written over in place, which a crash can cut short,
+        // changes under it too
+        let files = [list.clone(), tl.join("vntl_files.txt"), tl.join("gui/a.png")];
+        let was = |i: usize| work.join(format!("was{i}"));
+        for (i, f) in files.iter().enumerate() {
+            std::fs::write(f, "old\n").unwrap();
+            std::fs::hard_link(f, was(i)).unwrap();
+        }
+        write_overrides(&tl, &list, &mut BTreeSet::new(), &[("gui/a.png".to_string(), button(20))]).unwrap();
+        for (i, f) in files.iter().enumerate() {
+            assert_ne!(std::fs::read(f).unwrap(), b"old\n");
+            assert_eq!(std::fs::read(was(i)).unwrap(), b"old\n", "{}", f.display());
+        }
+        std::fs::hard_link(&list, was(3)).unwrap();
+        disown_images(&work, &["gui/a.png".to_string()]).unwrap();
+        assert_eq!((std::fs::read(&list).unwrap(), std::fs::read(was(3)).unwrap()), (Vec::new(), b"gui/a.png\n".to_vec()));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// A dark picture with a white bar for each label: (where it starts, how wide it is).
+    fn bars(at: &[(usize, usize)]) -> Vec<u8> {
+        let (w, h) = (200, 40);
+        let mut px = vec![0x0010_1010u32; w * h];
+        for &(x0, wide) in at {
+            (14..26).flat_map(|y| (x0..x0 + wide).map(move |x| y * w + x)).for_each(|i| px[i] = 0x00ff_ffff);
+        }
+        write_png(&Image { w, h, px }).unwrap()
+    }
+
+    #[test]
+    fn english_a_stopped_run_left_too_long_is_shortened_by_the_next_unless_the_user_changed_it() {
+        for (edited, short) in [(None, true), (Some("The User's Own Words, Far Too Long"), false)] {
+            let game = std::env::temp_dir().join(format!("vntl_waiting_labels_{}_{short}", std::process::id()));
+            let (gui, work) = (game.join("game").join("gui"), game.join("vntl_work"));
+            std::fs::create_dir_all(&gui).unwrap();
+            std::fs::write(gui.join("title.png"), bars(&[(20, 30), (120, 30)])).unwrap();
+            let down = AtomicBool::new(true);
+            let model = crate::llm::tests::Fake(|p: &str| {
+                if p == *READ_PROMPT {
+                    return Ok("注意".to_string());
+                }
+                if p.contains("too long for their buttons") {
+                    return if down.load(Ordering::Relaxed) { Err("the server went away".into()) } else { Ok("1: Notice".to_string()) };
+                }
+                Ok("1: Please Watch Your Step Here".to_string())
+            });
+            let run = || translate_renpy_menus(&game, "english", &model, &|_| {}, &AtomicBool::new(false));
+            assert_eq!(run().unwrap_err(), "the server went away");
+            assert_eq!(load_labels(&work.join(LABELS_FILE)).unwrap()["注意"], "Please Watch Your Step Here", "the English was kept");
+            down.store(false, Ordering::Relaxed);
+            if let Some(en) = edited {
+                std::fs::write(work.join(LABELS_FILE), format!("注意 = {en}\n")).unwrap();
+            }
+            run().unwrap();
+            assert_eq!(load_labels(&work.join(LABELS_FILE)).unwrap().contains_key(&format!("注意{SHORT}")), short, "{edited:?}");
+            let left = Job::new(&game, &model, &|_| {}, &AtomicBool::new(false)).unwrap().waiting;
+            assert!(left.reads.is_empty() && left.labels.is_empty(), "nothing waits any more");
+            std::fs::remove_dir_all(&game).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reading_a_stopped_run_kept_still_takes_the_real_word_from_one_read_later() {
+        let game = std::env::temp_dir().join(format!("vntl_waiting_reads_{}", std::process::id()));
+        let gui = game.join("game").join("gui");
+        std::fs::create_dir_all(&gui).unwrap();
+        std::fs::write(gui.join("a_popup.png"), bars(&[(40, 60)])).unwrap();
+        std::fs::write(gui.join("b_list.png"), bars(&[(40, 90)])).unwrap();
+        // each label is read twice; the server goes away between the first and the second
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let model = crate::llm::tests::Fake(|p: &str| {
+            if p == *READ_PROMPT {
+                return match reads.fetch_add(1, Ordering::Relaxed) {
+                    0 | 1 => Ok("星降る夏に".to_string()),
+                    2 => Err("the server went away".to_string()),
+                    _ => Ok("星降る夜に".to_string()),
+                };
+            }
+            if p.contains("Compare each letter") {
+                return Ok("1".to_string());
+            }
+            if p.contains("as a game menu would write it") {
+                return Ok(if p.contains("1: 星降る夜") { "1" } else { "2" }.to_string());
+            }
+            Ok("1: On a Starry Night".to_string())
+        });
+        let run = || translate_renpy_menus(&game, "english", &model, &|_| {}, &AtomicBool::new(false));
+        assert_eq!(run().unwrap_err(), "the server went away");
+        run().unwrap();
+        let kept: IndexMap<String, Vec<String>> = load_json(&game.join("vntl_work").join(READS_FILE)).unwrap();
+        assert_eq!(kept.values().cloned().collect::<Vec<_>>(), [vec!["星降る夜に".to_string()], vec!["星降る夜に".to_string()]]);
+        std::fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn a_stop_is_heard_while_readings_are_checked_against_each_other() {
+        // two readings a letter apart, then two with two look-alikes each: a stop at the first question,
+        // asked both ways round, leaves the rest unasked
+        for (n, (first, second, question)) in [("星降る夜に", "星降る夏に", "Compare each letter"), ("バブル", "バブル", "as a game menu would write it")].into_iter().enumerate() {
+            let game = std::env::temp_dir().join(format!("vntl_stop_checks_{}_{n}", std::process::id()));
+            let gui = game.join("game").join("gui");
+            std::fs::create_dir_all(&gui).unwrap();
+            std::fs::write(gui.join("a.png"), bars(&[(40, 60)])).unwrap();
+            std::fs::write(gui.join("b.png"), bars(&[(40, 90)])).unwrap();
+            let (cancel, reads, asked) = (AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+            let model = crate::llm::tests::Fake(|p: &str| {
+                if p == *READ_PROMPT {
+                    return Ok(if reads.fetch_add(1, Ordering::Relaxed) < 2 { first } else { second }.to_string());
+                }
+                if p.contains(question) {
+                    asked.fetch_add(1, Ordering::Relaxed);
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                Ok("1".to_string())
+            });
+            assert_eq!(translate_renpy_menus(&game, "english", &model, &|_| {}, &cancel).unwrap_err(), "Stopped");
+            assert_eq!(asked.load(Ordering::Relaxed), 2, "{question}");
+            std::fs::remove_dir_all(&game).unwrap();
+        }
+    }
+
+    /// Rows of text found in a game's pictures on an earlier run, with their English.
+    fn found_rows(game: &Path, rows: &[(&str, Area, &str, &str)]) {
+        let work = game.join("vntl_work");
+        std::fs::create_dir_all(&work).unwrap();
+        let seen: IndexMap<&str, Vec<(Area, &str)>> = rows.iter().map(|(path, area, jp, _)| (*path, vec![(*area, *jp)])).collect();
+        save_json(&work.join("art_rows.json"), &seen).unwrap();
+        save_labels(&work.join(LABELS_FILE), &rows.iter().map(|(_, _, jp, en)| (jp.to_string(), en.to_string())).collect()).unwrap();
+    }
+
+    #[test]
+    fn art_goes_over_the_menu_steps_picture_or_the_games_never_over_its_own() {
+        let game = std::env::temp_dir().join(format!("vntl_art_twice_{}", std::process::id()));
+        let images = game.join("game").join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        // one with a label the menu step repaints, and one it can't: no plain backdrop
+        let poster = Image { w: 300, h: 300, px: (0..300 * 300).map(|i: u32| i.wrapping_mul(7919) & 0xff_ffff).collect() };
+        std::fs::write(images.join("notice.png"), write_png(&tall_picture(0x0020_2020)).unwrap()).unwrap();
+        std::fs::write(images.join("poster.png"), write_png(&poster).unwrap()).unwrap();
+        found_rows(&game, &[("images/notice.png", (100, 200, 140, 220), "本日休業", "Closed for the whole day"), ("images/poster.png", (50, 50, 90, 70), "新装開店", "Open again at last")]);
+        let model = crate::llm::tests::Fake(|p: &str| Ok(if p == *READ_PROMPT { "注意" } else { "1: Notice" }.to_string()));
+        let shown = || ["notice.png", "poster.png"].map(|n| std::fs::read(game.join("game/tl/english/images").join(n)).ok().map(|b| read_png(&b).unwrap()));
+        let art = || translate_art(&game, "english", &model, &|_| {}, &AtomicBool::new(false)).unwrap();
+
+        translate_renpy_menus(&game, "english", &model, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let [Some(menu), None] = shown() else { panic!("the menu step repaints the one with a plain backdrop") };
+        assert!(art().starts_with("Painted English over 2 pictures"));
+        let first = shown();
+        let label = |img: &Image| img.px[100 * 300..120 * 300].to_vec();
+        assert!(first[0].as_ref().is_some_and(|i| *i != menu && label(i) == label(&menu)), "over the menu step's English");
+        art();
+        assert!(shown() == first, "and again from there, not over what it painted itself");
+        std::fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn a_painted_picture_is_handed_over_before_the_next_and_a_stop_is_heard_between() {
+        let game = std::env::temp_dir().join(format!("vntl_art_stop_{}", std::process::id()));
+        let area = (100, 200, 140, 220);
+        found_rows(&game, &[("a.png", area, "本日休業", "Closed today"), ("b.png", area, "新装開店", "Open again"), ("c.png", area, "本日限り", "Today only")]);
+        let (chat, cancel) = (Scripted::new(&[]), AtomicBool::new(false));
+        let mut job = Job::new(&game, &chat, &|_| {}, &cancel).unwrap();
+        let read = |_: &str| Some(tall_picture(0x0020_2020));
+        let mut done = Vec::new();
+        let said = job.paint_art(&["a.png", "b.png", "c.png"].map(String::from), &read, &read, &mut |name, _| {
+            done.push(name);
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        assert_eq!((said, done), (Err("Stopped".to_string()), vec!["a.png".to_string()]));
+        std::fs::remove_dir_all(&game).unwrap();
+    }
+
+    /// `draw` as it was, with buffers the size of the whole picture.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_whole(img: &mut Image, font: &Font, text: &str, size: f32, anchor: f32, align: f32, cy: f32, fill: [i32; 3], stroke: Option<[i32; 3]>) {
+        let (w, h) = (img.w * SS, img.h * SS);
+        let big = size * SS as f32;
+        let (mut cover, mut edge) = (vec![0u8; w * h], vec![0u8; w * h]);
+        let mut pen = anchor * SS as f32 - text_width(font, text, big) * align;
+        let line = font.horizontal_line_metrics(big).unwrap();
+        let baseline = cy * SS as f32 + (line.ascent + line.descent) / 2.0;
+        let r = (2 * SS) as i32;
+        let around: Vec<(i32, i32)> = (-r..=r).flat_map(|y| (-r..=r).map(move |x| (x, y))).filter(|(x, y)| x * x + y * y <= r * r).collect();
+        for c in text.chars() {
+            let (m, bitmap) = font.rasterize(c, big);
+            let (left, top) = (pen as i32 + m.xmin, baseline as i32 - m.ymin - m.height as i32);
+            for (i, &v) in bitmap.iter().enumerate().filter(|(_, v)| **v > 0) {
+                let (x, y) = (left + (i % m.width) as i32, top + (i / m.width) as i32);
+                let put = |buf: &mut [u8], x: i32, y: i32| {
+                    if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                        let i = y as usize * w + x as usize;
+                        buf[i] = buf[i].max(v);
+                    }
+                };
+                put(&mut cover, x, y);
+                if stroke.is_some() && v > 100 {
+                    around.iter().for_each(|(dx, dy)| put(&mut edge, x + dx, y + dy));
+                }
+            }
+            pen += m.advance_width;
+        }
+        let shrink = |buf: &[u8], x: usize, y: usize| -> f32 {
+            (0..SS).flat_map(|j| (0..SS).map(move |i| (i, j))).map(|(i, j)| buf[(y * SS + j) * w + x * SS + i] as f32).sum::<f32>() / (255 * SS * SS) as f32
+        };
+        for y in 0..img.h {
+            for x in 0..img.w {
+                let (e, c) = (shrink(&edge, x, y), shrink(&cover, x, y));
+                if e > 0.0 {
+                    over(&mut img.px[y * img.w + x], stroke.unwrap_or_default(), e);
+                }
+                if c > 0.0 {
+                    over(&mut img.px[y * img.w + x], fill, c);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_drawn_in_its_own_bounds_is_pixel_for_pixel_what_it_was() {
+        let font = bold_font().unwrap();
+        let (w, h) = (60, 30);
+        // inside, over each edge and corner, and past the picture altogether
+        let places = [(30.0, 15.0), (3.3, 15.0), (58.7, 15.0), (30.0, 1.5), (30.0, 29.2), (0.0, 0.0), (60.0, 30.0), (-300.0, 15.0), (400.0, 15.0), (30.0, -90.0), (30.0, 200.0)];
+        for (paper, stroke) in [(CLEAR, None), (CLEAR, Some([10, 20, 30])), (0x0020_4060, Some([10, 20, 30]))] {
+            for (x, cy) in places {
+                for (text, size, align) in [("Qjg, Ä", 13.0, 0.0), ("Qjg, Ä", 13.0, 1.0), ("Wider than this", 17.0, 0.5), ("", 11.0, 0.0)] {
+                    let blank = Image { w, h, px: vec![paper; w * h] };
+                    let (mut old, mut new) = (blank.clone(), blank.clone());
+                    draw_whole(&mut old, &font, text, size, x, align, cy, [250, 240, 230], stroke);
+                    draw(&mut new, &font, text, size, x, align, cy, [250, 240, 230], stroke).unwrap();
+                    assert!(old == new, "{text:?} at {x},{cy}, aligned {align}, stroke {stroke:?}");
+                    assert!((x, cy) != places[0] || text.is_empty() || new != blank, "and it is drawn");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn colours_as_common_as_each_other_are_told_apart_the_same_way_every_time() {
+        // a HashMap goes in another order each time it's made, so 32 looks would differ
+        fn steady<T: PartialEq + std::fmt::Debug>(what: &str, look: impl Fn() -> T) {
+            let first = look();
+            assert!((0..32).all(|_| look() == first), "{what}: {first:?}");
+        }
+        let checks = |colours: [u32; 2]| Image { w: 40, h: 40, px: (0..1600).map(|i| colours[(i % 40 + i / 40) % 2]).collect() };
+        steady("a face", || flat_background(&checks([0x0010_1010, 0x0012_1212])));
+
+        // two plain strips on nothing, one over the other
+        let strips = Image { w: 60, h: 60, px: (0..3600).map(|i| match i / 60 { 10..20 => 0x0030_3030, 40..50 => 0x00c0_c0c0, _ => CLEAR }).collect() };
+        assert_eq!(papers(&strips).len(), 2);
+        steady("papers", || papers(&strips));
+
+        // two striped faces side by side
+        let striped = Image { w: 80, h: 60, px: (0..4800).map(|i| if i % 80 < 40 { 0x0040_4040 } else { 0x0080_8080 } + (i as u32 / 80 % 2) * 0x0004_0404).collect() };
+        assert_eq!(stripes(&striped).len(), 2);
+        steady("stripes", || stripes(&striped));
+
+        // lettering half in one colour, half in another
+        let font = bold_font().unwrap();
+        let two = |a: u32, b: u32| Image { w: 100, h: 30, px: (0..3000).map(|i| if (8..22).contains(&(i / 100)) && (10..50).contains(&(i % 100)) { if i % 2 == 0 { a } else { b } } else { CLEAR }).collect() };
+        let part = Part { entry: 0, sprite: None, at: (0, 0), name: String::new(), img: two(0x00a0_4040, 0x0040_40a0), bg: CLEAR, blocks: vec![Block { x0: 10, y0: 8, x1: 50, y1: 22, mask: vec![true; 40 * 14], group: 0 }] };
+        steady("a label's colour", || repaint(&part, &[Some(&"Hi".to_string())], &font).unwrap().px);
+        steady("a plate's colour", || paint_plate(&part, "ハナ", "Hana", &font).unwrap().px);
+    }
+
+    #[test]
+    fn every_picture_of_a_screens_container_is_repainted_and_read_back() {
+        let game = std::env::temp_dir().join(format!("vntl_container_{}", std::process::id()));
+        std::fs::create_dir_all(&game).unwrap();
+        let picture = |x: usize| {
+            let img = button(x);
+            let mut head = b"WG\x41\0\0\0\0\0".to_vec();
+            head.extend([(img.w as u32).to_le_bytes(), (img.h as u32).to_le_bytes()].concat());
+            liar::write_wcg(&head, &img).unwrap()
+        };
+        let (mut index, mut data) = (Vec::new(), Vec::new());
+        for (i, x) in [10usize, 50].into_iter().enumerate() {
+            let one = picture(x);
+            index.extend([&0u32.to_le_bytes()[..], &(i as u32 * 60).to_le_bytes(), &[0], &(data.len() as u32).to_le_bytes(), &(one.len() as u32).to_le_bytes(), &[2, b's', b'0' + i as u8]].concat());
+            data.extend(one);
+        }
+        let lwg = [&b"LG\x01\0\0\0\0\0\0\0\0\0"[..], &2u32.to_le_bytes(), &[0; 4], &(index.len() as u32).to_le_bytes(), &index, &(data.len() as u32).to_le_bytes(), &data].concat();
+        std::fs::write(game.join("grps.xfl"), liar::write_xfl(&[liar::Entry { name: "menu.lwg".into(), data: lwg }])).unwrap();
+        let model = crate::llm::tests::Fake(|p: &str| Ok(if p == *READ_PROMPT { "注意" } else { "1: Notice" }.to_string()));
+        let said = translate_menus(&game, &model, &|_| {}, &AtomicBool::new(false)).unwrap();
+        assert!(said.starts_with("Repainted 2 menu images in 1 archives"), "{said}");
+        std::fs::remove_dir_all(&game).unwrap();
     }
 }
 

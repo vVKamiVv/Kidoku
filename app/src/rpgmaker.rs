@@ -229,7 +229,10 @@ fn message(list: &mut [Value], start: usize, code: i64, max: usize, speaker: &st
     if let Some(out) = reflow(&lines, max, STORY, speaker, f) {
         for (k, c) in list[start..start + n].iter_mut().enumerate() {
             let s = if k + 1 == n { out.get(k..).unwrap_or(&[]).join("\n") } else { out.get(k).cloned().unwrap_or_default() };
-            c["parameters"][0] = s.into();
+            match c["parameters"].get_mut(0) {
+                Some(p) => *p = s.into(),
+                None => c["parameters"] = vec![s].into(),
+            }
         }
     }
     start + n
@@ -694,6 +697,13 @@ mod tests {
         assert_eq!(list.as_array().unwrap().len(), 4);
         assert_eq!(list[1]["parameters"][0], "one two");
         assert_eq!(list[2]["parameters"][0], "three four\nfive six\nseven");
+    }
+
+    #[test]
+    fn a_message_command_without_its_text_still_takes_the_english() {
+        let mut list = json!([cmd(101, json!(["", 0, 0, 2, ""])), cmd(401, json!([])), cmd(401, json!(["あ"]))]);
+        events(Some(&mut list), 40, &[], &mut swap(&[("あ", "Hi")]));
+        assert_eq!((&list[1]["parameters"], &list[2]["parameters"]), (&json!(["Hi"]), &json!([""])));
     }
 
     #[test]

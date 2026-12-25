@@ -120,11 +120,14 @@ fn read_index(f: &mut fs::File, path: &Path) -> R<Archive> {
         return Err("not a YU-RIS archive".into());
     }
     let (version, count, size) = (word(&top, 4)?, word(&top, 8)?, word(&top, 12)?);
+    if (HEAD + size) as u64 > len {
+        return Err("bad YU-RIS index".into());
+    }
     let mut head = top.to_vec();
     head.resize(HEAD + size, 0);
     f.read_exact(&mut head[HEAD..]).map_err(err)?;
     let meta_size = 0x12 + extra(version);
-    let (mut items, mut p, mut key) = (Vec::with_capacity(count), HEAD, None);
+    let (mut items, mut p, mut key) = (Vec::new(), HEAD, None);
     for _ in 0..count {
         let n = swapped(version, !*head.get(p + 4).ok_or("bad YU-RIS index")?) as usize;
         let start = p + 5;
@@ -214,16 +217,17 @@ fn script_key(b: &[u8]) -> u32 {
 }
 
 /// Scripts XOR each section on its own, restarting the key.
-fn crypt(b: &mut [u8], key: u32) {
+fn crypt(b: &mut [u8], key: u32) -> R<()> {
     let k = key.to_le_bytes();
     let sizes = [0x0c, 0x10, 0x14, 0x18].map(|at| word(b, at).unwrap_or(0));
     let mut p = HEAD;
     for size in sizes {
-        for (i, c) in b[p..p + size].iter_mut().enumerate() {
+        for (i, c) in b.get_mut(p..p + size).ok_or("truncated YU-RIS script")?.iter_mut().enumerate() {
             *c ^= k[i % 4];
         }
         p += size;
     }
+    Ok(())
 }
 
 // ---------- scripts ----------
@@ -272,7 +276,7 @@ impl Script {
     fn read(item: usize, name: String, bytes: &[u8]) -> R<Script> {
         let key = script_key(bytes);
         let mut plain = bytes.to_vec();
-        crypt(&mut plain, key);
+        crypt(&mut plain, key)?;
         let (code, args, data) = (word(&plain, 0x0c)?, word(&plain, 0x10)?, word(&plain, 0x14)?);
         let (table, block) = (HEAD + code, HEAD + code + args);
         let (mut texts, mut options) = (Vec::new(), false);
@@ -347,7 +351,7 @@ impl Script {
         }
         out.splice(block + data..block + data, extra.iter().copied());
         out[0x14..0x18].copy_from_slice(&((data + extra.len()) as u32).to_le_bytes());
-        crypt(&mut out, self.key);
+        crypt(&mut out, self.key)?;
         Ok((out, done))
     }
 }
@@ -446,7 +450,7 @@ mod tests {
         b.extend(table);
         b.extend(data);
         b.extend([5, 6, 7, 8]);
-        crypt(&mut b, KEY);
+        crypt(&mut b, KEY).unwrap();
         b
     }
 
@@ -500,6 +504,21 @@ mod tests {
     fn the_key_comes_from_the_table() {
         let b = sample();
         assert_eq!(script_key(&b), KEY);
+    }
+
+    #[test]
+    fn damaged_files_are_refused() {
+        let mut s = sample();
+        s[0x0c..0x10].fill(0xFF); // the size of its code
+        assert!(Script::read(0, "a".into(), &s).is_err());
+        // how many files, how big the index is
+        for at in [8, 12] {
+            let mut b = archive(&[("a.ybn", sample())]);
+            b[at..at + 4].fill(0xFF);
+            let dir = game(&[]);
+            fs::write(dir.join("pac/ysbin.ypf"), b).unwrap();
+            assert!(Game::open(&dir).is_err());
+        }
     }
 
     #[test]

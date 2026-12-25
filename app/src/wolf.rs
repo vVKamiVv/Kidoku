@@ -409,8 +409,7 @@ impl Scan<'_> {
         const STRING_START: usize = 0x7d0;
         const NAMED: usize = 0x1d4c0;
         self.skip(10)?;
-        let version = self.b[10];
-        self.skip(1)?;
+        let version = self.u8()?;
         for _ in 0..self.u32()? {
             self.skip(4)?;
             let kind = self.u32()?;
@@ -727,6 +726,11 @@ mod tests {
         let found = scan("MapData/a.mps", &m).unwrap();
         let shown: Vec<&str> = found.iter().filter(|f| shown(f, &HashSet::new())).map(|f| f.text.as_str()).collect();
         assert_eq!(shown, ["こんにちは", "はい", "いいえ", "画面の文字"]);
+    }
+
+    #[test]
+    fn a_database_that_ends_after_its_head_is_refused() {
+        assert!(scan("BasicData/DataBase.dat", &[0; 10]).is_err());
     }
 
     #[test]

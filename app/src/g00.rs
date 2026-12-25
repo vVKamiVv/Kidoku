@@ -132,7 +132,11 @@ pub fn cuts(b: &[u8]) -> R<Vec<Image>> {
     match b.first() {
         Some(0) => {
             let raw = unpack(b.get(5..).ok_or("truncated picture")?, 1, 3, 4)?;
-            Ok(vec![Image { w, h, px: raw.as_chunks::<4>().0.iter().map(|c| pixel(c[0], c[1], c[2], 255)).take(w * h).collect() }])
+            let px: Vec<u32> = raw.as_chunks::<4>().0.iter().map(|c| pixel(c[0], c[1], c[2], 255)).take(w * h).collect();
+            if px.len() < w * h {
+                return Err("truncated picture".into());
+            }
+            Ok(vec![Image { w, h, px }])
         }
         Some(1) => {
             let raw = unpack(b.get(5..).ok_or("truncated picture")?, 2, 1, 1)?;
@@ -274,6 +278,13 @@ mod tests {
         let bgra: Vec<u8> = (0..1200u32).map(|i| if i % 4 == 3 { 255 } else if i < 600 { 9 } else { (i % 251) as u8 }).collect();
         assert_eq!(unpack(&pack(&bgra, 1, 3, 4), 1, 3, 4).unwrap(), bgra);
         assert!(pack(&data, 2, 1, 1).len() < data.len());
+    }
+
+    #[test]
+    fn a_picture_with_too_few_pixels_is_refused() {
+        let picture = |pixels: usize| [&[0, 4, 0, 2, 0], &pack(&[9, 8, 7, 255].repeat(pixels), 1, 3, 4)[..]].concat();
+        assert_eq!(cuts(&picture(8)).unwrap()[0].px, [pixel(9, 8, 7, 255); 8]);
+        assert!(cuts(&picture(7)).is_err());
     }
 
     /// A type 2 picture of 6 by 4 with two cuts, the first of one piece of 2 by 2 at (1, 1), the second empty.

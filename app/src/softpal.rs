@@ -248,6 +248,8 @@ fn rows(b: &[u8], name: usize) -> R<HashMap<String, (usize, usize, usize)>> {
 pub struct Game {
     code: Vec<u8>,
     text: Vec<u8>,
+    /// Whether TEXT.DAT is, in the game.
+    encrypted: bool,
     messages: Vec<(Operand, Option<Operand>)>,
 }
 
@@ -260,13 +262,14 @@ impl Game {
         if !code.starts_with(b"Sv20") {
             return Err("SCRIPT.SRC is a Softpal version that isn't supported yet.".into());
         }
-        if text.first() == Some(&b'$') {
+        let encrypted = text.first() == Some(&b'$');
+        if encrypted {
             crypt(&mut text, false);
         }
         let mut points: Vec<usize> = points.get(16..).unwrap_or(&[]).as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w) as usize + CODE).collect();
         points.reverse();
         let messages = messages(&code, &points)?;
-        Ok(Game { code, text, messages })
+        Ok(Game { code, text, encrypted, messages })
     }
 
     fn string(&self, o: Operand) -> String {
@@ -321,7 +324,9 @@ pub fn install(game: &Path, line: &dyn Fn(&str) -> Option<String>, name: &dyn Fn
         }
     }
     text.resize(text.len().next_multiple_of(4), 0);
-    crypt(&mut text, true);
+    if g.encrypted {
+        crypt(&mut text, true);
+    }
 
     let path = game.join(ARCHIVE);
     let mut out = original(&path)?;
@@ -464,6 +469,20 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn a_text_file_that_was_plain_is_written_plain() {
+        let dir = game();
+        let (code, mut text, points, _) = files();
+        crypt(&mut text, false);
+        text[0] = b'_';
+        fs::write(dir.join(ARCHIVE), pac(&[("SCRIPT.SRC", code), ("TEXT.DAT", text.clone()), ("POINT.DAT", points)])).unwrap();
+        install(&dir, &|_| Some("English line".to_string()), &|_| None).unwrap();
+        let b = fs::read(dir.join(ARCHIVE)).unwrap();
+        let (_, at, size) = rows(&b, 0x20).unwrap()["TEXT.DAT"];
+        assert!(b[at..at + size].starts_with(&text) && b[at..at + size].windows(12).any(|w| w == b"English line"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
     impl Game {
         /// The archive as written, read the way a player's copy would be.
         fn open_written(dir: &Path) -> Vec<String> {
@@ -475,7 +494,7 @@ mod tests {
             let mut points: Vec<usize> = points[16..].as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w) as usize + CODE).collect();
             points.reverse();
             let messages = messages(&code, &points).unwrap();
-            let g = Game { code, text, messages };
+            let g = Game { code, text, encrypted: true, messages };
             g.messages.iter().map(|(m, n)| match n {
                 Some(n) => format!("{}: {}", g.string(*n), g.string(*m)),
                 None => g.string(*m),

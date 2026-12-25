@@ -86,6 +86,12 @@ fn share(holes: &[Area], x: usize, y: usize) -> f32 {
     }).fold(0.0, f32::max).max(0.0)
 }
 
+/// The mask at `(x, y)`. Past the edge of a picture `w`×`h` a window repeats the edge's pixels, so
+/// it repeats the holes there too, or letters at the edge would count as what to go by.
+fn masked(holes: &[Area], (w, h): (usize, usize), x: usize, y: usize) -> f32 {
+    share(holes, x.min(w - 1), y.min(h - 1)).floor()
+}
+
 pub struct Painter {
     plan: Arc<TypedSimplePlan>,
 }
@@ -113,7 +119,7 @@ impl Painter {
             let at = |x: usize, y: usize| img.px[(wy + y).min(h - 1) * w + (wx + x).min(w - 1)];
             let image: Tensor = tract_ndarray::Array4::from_shape_fn((1, 3, SIDE, SIDE), |(_, c, y, x)| (at(x, y) >> (16 - 8 * c) & 255) as f32 / 255.0).into();
             // every hole is masked, or a neighbour's letters in the window get copied into this one
-            let mask: Tensor = tract_ndarray::Array4::from_shape_fn((1, 1, SIDE, SIDE), |(_, _, y, x)| share(&all, wx + x, wy + y).floor()).into();
+            let mask: Tensor = tract_ndarray::Array4::from_shape_fn((1, 1, SIDE, SIDE), |(_, _, y, x)| masked(&all, (w, h), wx + x, wy + y)).into();
             let out = self.plan.run(tvec!(image.into(), mask.into())).map_err(|e| format!("inpainting model: {e}"))?;
             let out = out[0].to_plain_array_view::<f32>().map_err(|e| format!("inpainting model: {e}"))?;
             let (x0, y0) = (members.iter().map(|m| m.0).min().unwrap_or(0).saturating_sub(FADE), members.iter().map(|m| m.1).min().unwrap_or(0).saturating_sub(FADE));
@@ -167,5 +173,12 @@ mod tests {
         assert_eq!(share(&hole, 15, 15), 1.0);
         assert!(share(&hole, 21, 15) > 0.0 && share(&hole, 21, 15) < 1.0);
         assert_eq!(share(&hole, 19 + FADE + 1, 15), 0.0);
+    }
+
+    #[test]
+    fn a_hole_at_the_edge_goes_on_past_it_as_the_pixels_do() {
+        let (hole, size) = ([(80, 30, 100, 50)], (100, 50));
+        assert_eq!((masked(&hole, size, 99, 49), masked(&hole, size, 300, 40), masked(&hole, size, 90, 300)), (1.0, 1.0, 1.0));
+        assert_eq!((masked(&hole, size, 300, 10), masked(&hole, size, 10, 300)), (0.0, 0.0), "beside no hole there is none");
     }
 }

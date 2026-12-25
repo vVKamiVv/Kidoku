@@ -130,9 +130,10 @@ fn zip_read(b: &[u8]) -> Option<Zip> {
 }
 
 fn zip_file(b: &[u8], e: &ZipEntry) -> R<Vec<u8>> {
-    let field = |at: usize| u16::from_le_bytes([b[e.local + at], b[e.local + at + 1]]) as usize;
-    let start = e.local + 30 + field(26) + field(28);
-    let raw = b.get(start..start + e.packed).ok_or_else(|| format!("{} runs past the zip", e.name))?;
+    let past = || format!("{} runs past the zip", e.name);
+    let head = b.get(e.local..e.local + 30).ok_or_else(past)?;
+    let start = e.local + 30 + u16::from_le_bytes([head[26], head[27]]) as usize + u16::from_le_bytes([head[28], head[29]]) as usize;
+    let raw = b.get(start..start + e.packed).ok_or_else(past)?;
     match e.method {
         0 => Ok(raw.to_vec()),
         8 => {
@@ -449,6 +450,14 @@ mod tests {
         install(&d, &line, &name).unwrap();
         assert_eq!(fs::read(&path).unwrap(), first);
         let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_zip_entry_past_the_end_is_refused() {
+        let mut b = exe();
+        let row = zip_read(&b).unwrap().entries[0].row;
+        b[row + 42..row + 46].fill(0x7F);
+        assert!(zip_file(&b, &zip_read(&b).unwrap().entries[0]).is_err());
     }
 
     #[test]

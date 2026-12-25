@@ -16,6 +16,7 @@ fn u32_at(b: &[u8], p: usize) -> R<u32> {
 // ---------- XFL archives ----------
 
 pub struct Entry {
+    /// A letter for each byte it is stored as, so that a Japanese one goes back unchanged.
     pub name: String,
     pub data: Vec<u8>,
 }
@@ -30,7 +31,7 @@ pub fn read_xfl(b: &[u8]) -> R<Vec<Entry>> {
         .map(|i| {
             let at = 12 + 40 * i;
             let name = b.get(at..at + 32).ok_or("truncated XFL index")?;
-            let name = String::from_utf8_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(32)]).into_owned();
+            let name = name.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
             let (off, size) = (u32_at(b, at + 32)? as usize, u32_at(b, at + 36)? as usize);
             let data = b.get(base + off..base + off + size).ok_or("XFL entry out of range")?.to_vec();
             Ok(Entry { name, data })
@@ -45,8 +46,7 @@ pub fn write_xfl(entries: &[Entry]) -> Vec<u8> {
     let mut off = 0u32;
     for e in entries {
         let mut name = [0u8; 32];
-        let n = e.name.len().min(31);
-        name[..n].copy_from_slice(&e.name.as_bytes()[..n]);
+        name.iter_mut().zip(e.name.chars()).for_each(|(b, c)| *b = c as u8);
         out.extend(name);
         out.extend(off.to_le_bytes());
         out.extend((e.data.len() as u32).to_le_bytes());
@@ -572,6 +572,16 @@ mod tests {
         assert_eq!(read_gsc(&longer).unwrap().strings[1], b"^g001^nHello there");
         assert_eq!(u32_at(&longer, 0).unwrap(), u32_at(&raw, 0).unwrap() + 8); // the total grew with the text
         assert_eq!(&longer[longer.len() - 5..], [9u8; 5]); // what follows the table is untouched
+    }
+
+    #[test]
+    fn names_that_are_not_ascii_or_fill_their_space_are_written_back_as_they_were() {
+        let entry = |name: &str| Entry { name: name.into(), data: b"data".to_vec() };
+        let mut xfl = write_xfl(&[entry(""), entry("")]);
+        let name = sjis("立ち絵");
+        xfl[12..12 + name.len()].copy_from_slice(&name);
+        xfl[52..52 + 32].fill(b'a');
+        assert_eq!(write_xfl(&read_xfl(&xfl).unwrap()), xfl);
     }
 
     #[test]
