@@ -1,7 +1,11 @@
-name: Something went wrong
+name: Bug report
 description: A crash, an error, or English that came out wrong in a game or a picture
-labels: [bug]
+labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please **never attach game files**. A screenshot is fine.
   - type: textarea
     id: what
     attributes:
@@ -36,7 +40,7 @@ body:
     attributes:
       label: Kidoku version
       description: On the About page, if you didn't attach a log.
-      placeholder: "0.1.9"
+      placeholder: "0.2.1"
   - type: textarea
     id: pc
     attributes:
