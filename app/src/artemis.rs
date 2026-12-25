@@ -7,10 +7,10 @@
 use crate::word;
 use crate::kirikiri::{box_width, Layout, Script};
 use crate::pipeline::Line;
-use crate::{add_with, backup, extend_file, files_under, ours, stamp, updated, R};
+use crate::{add_with, backup, extend_file, files_under, ours, read_part, refuse_replaced, stamp, updated, R};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const HEAD: usize = 7;
@@ -117,7 +117,11 @@ impl Archive {
     /// None when the file isn't a pfs archive. Comes from the game's own file, so reruns match.
     fn open(path: &Path) -> R<Option<Archive>> {
         let kept = backup(path);
-        Archive::read(if kept.exists() { &kept } else { path }, path)
+        let archive = Archive::read(if kept.exists() { &kept } else { path }, path)?;
+        if let Some(a) = &archive {
+            refuse_replaced(path, a.head.len())?;
+        }
+        Ok(archive)
     }
 
     fn read(from: &Path, path: &Path) -> R<Option<Archive>> {
@@ -158,8 +162,7 @@ impl Archive {
     }
 
     fn file(&self, f: &mut fs::File, item: &Item) -> R<Vec<u8>> {
-        let mut b = vec![0; item.size];
-        f.seek(SeekFrom::Start(item.start)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("{}: {e}", item.name))?;
+        let mut b = read_part(f, item.start, item.size).map_err(|e| format!("{}: {e}", item.name))?;
         if let Some(key) = &self.key {
             mixed(&mut b, key);
         }
@@ -449,6 +452,7 @@ mod tests {
         install(&dir, &line, &|_| None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), written);
         assert_eq!(fs::read(backup(&path)).unwrap(), before);
+        crate::tests::an_update_stops(&path, || Game::open(&dir));
         let _ = fs::remove_dir_all(dir);
     }
 

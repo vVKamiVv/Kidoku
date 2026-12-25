@@ -17,7 +17,6 @@ use crate::{original, replace_file, word, R};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -267,17 +266,14 @@ impl Texture {
         }
         let offset = u64::from_le_bytes(blob[self.outside..self.outside + 8].try_into().unwrap());
         let mut file = fs::File::open(assets.with_file_name(string_at(blob, self.outside + 12)?)).ok()?;
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        let mut out = vec![0; word(blob, self.outside + 8)];
-        file.read_exact(&mut out).ok()?;
-        Some(out)
+        crate::read_part(&mut file, offset, word(blob, self.outside + 8)).ok()
     }
 
     /// The picture, top row first as images go. Textures keep the bottom row first.
     fn image(&self, blob: &[u8], assets: &Path) -> Option<Image> {
         let (w, h) = self.size(blob);
         let raw = self.pixels(blob, assets)?;
-        let mut px = vec![0; w * h];
+        let mut px = vec![0; w.checked_mul(h).filter(|n| n / 2 <= raw.len())?]; // DXT1, the smallest format, has two pixels to a byte.
         let decoded = match self.format(blob) {
             DXT1 => texture2ddecoder::decode_bc1(&raw, w, h, &mut px),
             DXT5 => texture2ddecoder::decode_bc3(&raw, w, h, &mut px),

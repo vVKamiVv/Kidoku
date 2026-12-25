@@ -48,6 +48,7 @@ Some rules for each part:
 - **No speaker field.** If a line has no speaker, `install` may leave out the `name` argument. The row in step 4 then has no `named`.
 - **Lines missing a translation.** A line with no translation keeps its Japanese. `install` mustn't fail because of one.
 - **Characters the engine can't take.** Old engines read Shift-JIS, and their fonts draw curly quotes full width. `text::ascii_punctuation` and `text::sjis` help with both.
+- **Damaged files.** Check every count, size and offset from the file before using it, and return an error if it can't be right. Don't reserve memory by one (`Vec::with_capacity(count)`): too large a request closes the app, and nothing can catch that.
 
 ## 3. Let the app find it
 

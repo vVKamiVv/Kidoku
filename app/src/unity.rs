@@ -29,7 +29,8 @@ impl<'a> Rd<'a> {
         Rd { b, p: 0, le }
     }
     fn take(&mut self, n: usize) -> R<&'a [u8]> {
-        let s = self.b.get(self.p..self.p + n).ok_or("unexpected end of Unity data")?;
+        let end = self.p.checked_add(n);
+        let s = end.and_then(|end| self.b.get(self.p..end)).ok_or("unexpected end of Unity data, which may be damaged")?;
         self.p += n;
         Ok(s)
     }
@@ -42,7 +43,8 @@ impl<'a> Rd<'a> {
         Ok(self.take(1)?[0])
     }
     fn cstr(&mut self) -> R<String> {
-        let len = self.b[self.p..].iter().position(|&c| c == 0).ok_or("unterminated string")?;
+        let rest = self.b.get(self.p..).unwrap_or_default(); // Aligning can go past the end.
+        let len = rest.iter().position(|&c| c == 0).ok_or("unterminated string in Unity data, which may be damaged")?;
         let s = String::from_utf8_lossy(self.take(len)?).into_owned();
         self.p += 1;
         Ok(s)
@@ -71,9 +73,13 @@ pub struct Node {
     pub data: Vec<u8>,
 }
 
+const DAMAGED: &str = "this Unity bundle is damaged";
+
 fn decompress(b: &[u8], size: usize, kind: u32) -> R<Vec<u8>> {
     match kind {
         0 => Ok(b.to_vec()),
+        // LZ4 packs 255 bytes into one at best, so a larger size is damage and would only take memory.
+        2 | 3 if size > b.len().saturating_mul(255) => Err(DAMAGED.into()),
         2 | 3 => lz4_flex::block::decompress(b, size).map_err(|e| format!("LZ4: {e}")),
         k => Err(format!("unsupported Unity bundle compression {k} (1 = LZMA)")),
     }
@@ -89,7 +95,7 @@ pub fn read_bundle(b: &[u8]) -> R<Bundle> {
     if version >= 7 {
         r.align(16);
     }
-    let raw_info = if flags & 0x80 != 0 { b.get(b.len() - csize..).ok_or("bad bundle")? } else { r.take(csize)? };
+    let raw_info = if flags & 0x80 != 0 { b.len().checked_sub(csize).map(|at| &b[at..]).ok_or(DAMAGED)? } else { r.take(csize)? };
     let info = decompress(raw_info, usize_, flags & 0x3f)?;
     if flags & 0x200 != 0 {
         r.align(16);
@@ -104,7 +110,7 @@ pub fn read_bundle(b: &[u8]) -> R<Bundle> {
     let mut files = Vec::new();
     for _ in 0..i.i32()? {
         let (off, size, flags, path) = (i.i64()? as usize, i.i64()? as usize, i.u32()?, i.cstr()?);
-        let data = data.get(off..off + size).ok_or("bundle file out of range")?.to_vec();
+        let data = off.checked_add(size).and_then(|end| data.get(off..end)).ok_or(DAMAGED)?.to_vec();
         files.push(Node { path, flags, data });
     }
     Ok(Bundle { version, unity, revision, files })
@@ -867,6 +873,29 @@ mod tests {
         assert_eq!([fs::read(&en).unwrap(), fs::read(&ja).unwrap()], shipped);
         assert_eq!(fs::read_to_string(aa.join("catalog.json")).unwrap(), catalog("{\"m_Crc\":950}"));
         fs::remove_dir_all(&aa).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_bundle_is_refused() {
+        // Where the header holds the packed size of the index.
+        let head = "UnityFS\0".len() + 4 + "5.x.x\0".len() + "2019.4.40f1\0".len() + 8;
+        let bundle = |data: &[u8]| {
+            let files = vec![Node { path: "CAB-1".into(), flags: 4, data: data.to_vec() }];
+            Bundle { version: 6, unity: "5.x.x".into(), revision: "2019.4.40f1".into(), files }.write()
+        };
+        let mut b = bundle(b"data");
+        assert!(read_bundle(&b).is_ok());
+        b[head..head + 4].fill(0xFF); // The packed size, now past the end.
+        for flags in [0x43u32, 0xC3] {
+            b[head + 8..head + 12].copy_from_slice(&flags.to_be_bytes());
+            assert!(read_bundle(&b).err().unwrap().contains("damaged"));
+        }
+        assert!(decompress(b"0123", u32::MAX as usize, 2).is_err());
+        let mut r = Rd::new(b"abc", true);
+        r.p = 1;
+        assert!(r.take(usize::MAX).is_err());
+        r.align(4);
+        assert!(r.cstr().is_err());
     }
 
     #[test]

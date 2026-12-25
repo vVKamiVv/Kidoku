@@ -79,11 +79,12 @@ Errors are plain sentences: every function that can fail returns `R<T>`, which i
 
 A mistake here can ruin someone's game, so every engine writes through the same few helpers in [`lib.rs`](../app/src/lib.rs):
 
-- **`original(path)`** gives the game's own bytes, even after Kidoku has replaced the file. Engines that read a file whole go through it, so a second run starts from the original, not from the first run's output. It refuses if a game update changed the file after Kidoku wrote it. Engines with archives too big for that open `backup(path)` themselves when it exists, and `extend_file` looks for updates.
+- **`original(path)`** gives the game's own bytes, even after Kidoku has replaced the file. Engines that read a file whole go through it, so a second run starts from the original, not from the first run's output. It refuses if a game update changed the file after Kidoku wrote it. Engines with archives too big for that open `backup(path)` themselves when it exists, then call `refuse_replaced`, a quick check for an update. `extend_file` compares the bytes before it writes.
 - **`replace_file(path, bytes)`** keeps the game's copy as `*.vntl-orig` the first time, writes the new file under a temporary name, and only then renames it into place. If it's cut short, the game is left whole.
 - **`extend_file`** is for archives too big to rewrite. New data goes on the end, and the new header goes over the start last, so a run cut short still leaves a game that plays.
 - **`add_with`** writes a file the game never had and marks it, so that **Remove translation** (`restore`) deletes it.
 - **`updated(path)`** says whether a game update replaced a file since. Every one of these leaves a `*.vntl-sum` stamp of what it wrote, and nothing writes over, shares or removes a file that no longer matches it.
+- **`read_part`** reads a piece of an archive, and refuses one that runs past the archive's end.
 
 A few rules hold everywhere:
 

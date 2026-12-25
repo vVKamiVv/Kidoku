@@ -7,7 +7,7 @@ use crate::artemis::painted;
 use crate::liar::Image;
 use crate::pipeline::Line;
 use crate::text::{ascii_punctuation, looks_like_name, sjis, wrap_words, JA};
-use crate::{backup, extend_file, R};
+use crate::{backup, extend_file, read_part, refuse_replaced, R};
 use encoding_rs::SHIFT_JIS;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -93,7 +93,7 @@ fn unpack(b: &[u8]) -> R<Vec<u8>> {
         depth += 1;
     }
     let mut bits = Bits { b, p: 0x220, bit: 0 };
-    let mut out = Vec::with_capacity(size);
+    let mut out = Vec::new();
     for _ in 0..count {
         let mut at = 0;
         while nodes[at].0 {
@@ -166,7 +166,11 @@ impl Archive {
     /// Always the game's own archive: the backup, once there is one.
     fn open(path: &Path) -> R<Option<Archive>> {
         let own = if backup(path).exists() { backup(path) } else { path.to_path_buf() };
-        Self::read(&own, path)
+        let archive = Self::read(&own, path)?;
+        if let Some(a) = &archive {
+            refuse_replaced(path, a.head.len())?;
+        }
+        Ok(archive)
     }
 
     fn open_as_written(path: &Path) -> R<Archive> {
@@ -203,8 +207,7 @@ impl Archive {
     }
 
     fn file(&self, f: &mut fs::File, item: &Item) -> R<Vec<u8>> {
-        let mut b = vec![0; item.size];
-        f.seek(SeekFrom::Start(item.place as u64)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("{}: {e}", item.name))?;
+        let b = read_part(f, item.place as u64, item.size).map_err(|e| format!("{}: {e}", item.name))?;
         let b = if b.starts_with(BSE) { unwrap_bse(&b).ok_or(format!("{}: bad BSE header", item.name))? } else { b };
         if b.starts_with(b"DSC FORMAT 1.00") { unpack(&b) } else { Ok(b) }
     }
@@ -938,5 +941,6 @@ mod tests {
         let once = fs::read(&path).unwrap();
         install(&dir, &line, &name).unwrap(); // a second run starts from the original, not from itself
         assert_eq!(fs::read(&path).unwrap(), once);
+        crate::tests::an_update_stops(&path, || Game::open(&dir));
     }
 }

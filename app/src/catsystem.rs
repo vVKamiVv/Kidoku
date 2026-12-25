@@ -150,7 +150,7 @@ impl Archive {
         let count = word(&bytes, 4)? as usize;
         let mut twister = Twister::new(word(&bytes, 8 + 0x44)?);
         let cipher = Blowfish::new(&twister.next().to_le_bytes());
-        let mut items = Vec::with_capacity(count);
+        let mut items = Vec::new(); // The count can be anything in a damaged file.
         for i in 1..count {
             let row = 8 + ROW * i;
             let raw = bytes.get(row..row + 0x40).ok_or("truncated CatSystem2 index")?;
@@ -201,8 +201,8 @@ fn unpack(b: &[u8]) -> R<Vec<u8>> {
     if b.get(..8) != Some(b"CatScene") {
         return Err("not a CatSystem2 scene".into());
     }
-    let mut out = Vec::with_capacity(word(b, 12)? as usize);
-    ZlibDecoder::new(&b[16..]).read_to_end(&mut out).map_err(|e| format!("CatSystem2 scene: {e}"))?;
+    let mut out = Vec::new();
+    ZlibDecoder::new(b.get(16..).ok_or("truncated CatSystem2 scene")?).read_to_end(&mut out).map_err(|e| format!("CatSystem2 scene: {e}"))?;
     Ok(out)
 }
 
@@ -210,7 +210,7 @@ impl Scene {
     pub fn read(plain: &[u8]) -> R<Scene> {
         let (offsets, strings) = (word(plain, 8)? as usize + 16, word(plain, 12)? as usize + 16);
         let count = strings.checked_sub(offsets).ok_or("bad CatSystem2 scene")? / 4;
-        let mut list = Vec::with_capacity(count);
+        let mut list = Vec::new();
         for i in 0..count {
             let at = strings + word(plain, offsets + 4 * i)? as usize;
             let tail = plain.get(at + 2..).ok_or("bad CatSystem2 string")?;
@@ -505,6 +505,13 @@ mod tests {
         assert!(decoded(&out.strings[1].1).ends_with("\\n"));
         assert!(decoded(&out.strings[3].1).contains("\\n") && decoded(&out.strings[3].1).ends_with("\\@"));
         assert_eq!(decoded(&out.strings[5].1), "地の文");
+    }
+
+    #[test]
+    fn a_scene_with_a_damaged_count_is_refused() {
+        let mut b = vec![0; 64];
+        b[12..16].fill(0xFF);
+        assert!(Scene::read(&b).is_err());
     }
 
     #[test]
