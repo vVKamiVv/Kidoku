@@ -69,10 +69,17 @@ fn powershell(script: String) -> R<()> {
     run(c)
 }
 
+/// Through Shell.Application, which fills in a file that's already there: WScript.Shell's shortcuts only
+/// take the letters of the PC's own code page, and a user name can have others.
 fn add_shortcut(place: &Place, program: &Path) -> R<()> {
     let target = quoted(program);
     let folder = quoted(program.parent().unwrap_or(Path::new("")));
-    powershell(format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut({});$s.TargetPath={target};$s.WorkingDirectory={folder};$s.Save()", place.script()))
+    powershell(format!(
+        "$ErrorActionPreference='Stop';$p={};[IO.File]::WriteAllBytes($p,[byte[]]@());\
+         $l=(New-Object -ComObject Shell.Application).NameSpace([string](Split-Path -LiteralPath $p)).ParseName('{SHORTCUT}').GetLink;\
+         $l.Path={target};$l.WorkingDirectory={folder};$l.Save()",
+        place.script()
+    ))
 }
 
 fn remove_shortcut(place: &Place) -> R<()> {
@@ -224,12 +231,16 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcut_survives_a_folder_with_a_quote_and_japanese_in_its_name() {
-        let dir = temp("ショートカット");
+    fn a_shortcut_survives_a_folder_with_a_quote_and_letters_of_any_language_in_its_name() {
+        let dir = temp("ショートカット Łódź 한글"); // no PC's own code page has all of these
         let program = dir.join(EXE);
         fs::write(&program, "x").unwrap();
         add_shortcut(&Place::Folder(&dir), &program).unwrap();
-        assert!(dir.join(SHORTCUT).is_file());
+        let mut c = system(r"WindowsPowerShell\v1.0\powershell.exe");
+        let link = format!("(New-Object -ComObject Shell.Application).NameSpace([string]{}).ParseName('{SHORTCUT}').GetLink", quoted(&dir));
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$l={link};$l.Path;$l.WorkingDirectory")]);
+        let said = String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned();
+        assert_eq!(said.lines().collect::<Vec<_>>(), [program.to_str().unwrap(), dir.to_str().unwrap()]);
         remove_shortcut(&Place::Folder(&dir)).unwrap();
         assert!(!dir.join(SHORTCUT).exists());
         remove_shortcut(&Place::Folder(&dir)).unwrap();
