@@ -1,0 +1,58 @@
+/* Kidoku: colours, frames and buttons as the app has them (app/ui/app.slint, Theme) */
+/* Both fonts hold only the characters this site uses, with all kana and Latin letters: a new kanji in the text needs them cut again */
+@font-face { font-family: "DotGothic16"; src: url(fonts/dotgothic16.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: "M PLUS 1"; src: url(fonts/mplus1.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+:root {
+  --page: #151020; --board: #251c38; --well: #100c1b; --raised: #322547; --stripe: #1b142b; --frame: #716083; --edge: #8f7da2;
+  --text: #f3ecff; --muted: #c3b5d6; --pink: #ff98c6; --pale: #ffb2d5; --blue: #aec9ff; --moon: #ffe29b; --ok: #9be3b2; --bad: #ff9db0;
+  --shadow: #080611; --ink: #151020; --night: #161348;
+  --px: 3px; --gap: clamp(1.1rem, 3.2vw, 4.5rem); --top: 4rem;
+  --dots: "DotGothic16", "MS PGothic", monospace; --plain: "M PLUS 1", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: var(--top); font-size: clamp(16px, 0.45vw + 11px, 26px); }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { background: var(--night); color: var(--text); font: 400 1rem/1.6 var(--plain); overflow-x: clip; }
+img { max-width: 100%; height: auto; }
+.pix { image-rendering: pixelated; }
+h1, h2, h3 { font: 400 1em/1.15 var(--dots); text-wrap: balance; }
+h2 { font-size: clamp(1.8rem, 3.1vw, 4.2rem); text-shadow: 0.05em 0 0 currentColor, 0.05em 0.075em 0 #a8437a; } /* one dot wider and with a pink edge, as the logo */
+p { max-width: 38rem; text-wrap: pretty; }
+a { color: var(--blue); text-underline-offset: 0.2em; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.skip { position: fixed; left: 1rem; top: -5rem; z-index: 90; padding: 0.6rem 1rem; background: var(--moon); color: var(--ink); }
+.skip:focus { top: 1rem; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* A frame with its corners knocked out, as every box in the app */
+.box { border: 0; background: var(--board); box-shadow: 0 calc(var(--px) * -1) 0 var(--frame), 0 var(--px) 0 var(--frame), calc(var(--px) * -1) 0 0 var(--frame), var(--px) 0 0 var(--frame); margin: var(--px); }
+.well { background: var(--well); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.6em; margin: var(--px); padding: 0.62em 1.15em; border: 0; cursor: pointer; text-decoration: none; font: 700 1rem/1.2 var(--plain);
+  background: var(--raised); color: var(--text); box-shadow: 0 calc(var(--px) * -1) 0 var(--edge), 0 var(--px) 0 var(--edge), calc(var(--px) * -1) 0 0 var(--edge), var(--px) 0 0 var(--edge), var(--px) calc(var(--px) * 2) 0 var(--shadow); }
+.btn:hover { background: #43325d; }
+.btn:active { transform: translateY(var(--px)); }
+.btn.go { background: var(--pink); color: var(--ink); --edge: var(--pale); }
+.btn.go:hover { background: var(--pale); }
+.btn.stop { background: var(--moon); color: var(--ink); --edge: #fff1c9; }
+.btn[disabled] { opacity: 0.45; cursor: default; }
+.tag { display: inline-block; padding: 0.12em 0.55em; background: var(--pink); color: var(--ink); font: 700 0.8rem/1.5 var(--plain); }
+.tag.ok { background: var(--ok); } .tag.moon { background: var(--moon); }
+
+/* The board's resident cat, from the app: six poses side by side. 0 sleep, 1 cheer, 2 worried, 3 alarmed, 4 awake, 5 blink */
+.cat { --k: 4px; --pose: 0; display: block; flex: none; width: calc(20 * var(--k)); height: calc(18 * var(--k)); background: url(media/cat.png) calc(var(--pose) * -20 * var(--k)) 0 / calc(120 * var(--k)) auto no-repeat; image-rendering: pixelated; }
+
+#night { position: fixed; inset: 0; width: 100%; height: 100lvh; z-index: -2; image-rendering: pixelated; }
+#lanes { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; font: 400 clamp(1rem, 1.7vw, 2rem)/1 var(--dots); }
+#lanes span { position: absolute; left: 100%; white-space: nowrap; text-shadow: 2px 2px 0 var(--shadow); }
+
+.top { position: fixed; inset: 0 0 auto; z-index: 50; display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: var(--top); padding-inline: var(--gap); }
+.top .brand img { display: block; width: auto; height: 2.4rem; }
+.top nav { display: flex; gap: 0.7rem; }
+.top .btn { font-size: 0.85rem; padding: 0.5em 0.9em; }
+@media (max-width: 640px) { .top .opt { display: none; } }
+
+.foot { position: relative; padding: clamp(3rem, 8vh, 7rem) var(--gap); display: grid; gap: 1.2rem; justify-items: start; background: var(--page); }
+.foot p { font-size: 0.88rem; color: var(--muted); max-width: 60rem; }
+.foot .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.6rem; }

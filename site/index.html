@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kidoku, a VN translator</title>
+<meta name="description" content="Kidoku translates Japanese visual novels into English with a model that runs on your own PC. Point it at the game, press Translate, play it in English. Free, for Windows.">
+<meta name="theme-color" content="#151020">
+<link rel="icon" href="media/icon.png" sizes="48x48" type="image/png"><link rel="apple-touch-icon" href="media/icon-180.png">
+<link rel="canonical" href="https://vvkamivv.github.io/Kidoku/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Kidoku"><meta property="og:url" content="https://vvkamivv.github.io/Kidoku/">
+<meta property="og:title" content="Kidoku, a VN translator">
+<meta property="og:description" content="Point it at a Japanese visual novel, press Translate, play it in English. The model runs on your own PC.">
+<meta property="og:image" content="https://vvkamivv.github.io/Kidoku/media/preview.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A pixel town at night under a yellow moon, with the words: This page was in Japanese.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/dotgothic16.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="kidoku.css"><link rel="stylesheet" href="site.css">
+<script>
+/* The page is written in English. The script puts it into Japanese, so it waits, unseen, for a moment. Without the script it is simply in English */
+(() => { const c = document.documentElement.classList; c.add("js", "waiting"); setTimeout(() => c.remove("waiting"), 4000); if (!matchMedia("(prefers-reduced-motion: reduce)").matches) c.add("motion"); })();
+</script>
+</head>
+<body>
+<a class="skip" id="skip" href="#p1">Read it in English, from the first post</a>
+<canvas id="night" aria-hidden="true"></canvas><div id="lanes" aria-hidden="true"></div>
+<div id="watch"><button class="cat" id="cat" aria-label="The cat on the roof"></button><span id="says" aria-live="polite">quiet night…</span></div>
+<canvas id="sweep" aria-hidden="true"></canvas>
+
+<header class="top"><a class="brand" href="#top"><img class="pix" src="media/logo.png" width="123" height="29" alt="Kidoku"></a>
+<nav aria-label="Main"><a class="btn opt" href="https://github.com/vVKamiVv/Kidoku/wiki">Guidebook</a><a class="btn opt" href="https://github.com/vVKamiVv/Kidoku">GitHub</a><a class="btn go" href="#get">Get Kidoku</a></nav></header>
+
+<main>
+<section class="open" id="top">
+  <img class="pix logo" src="media/logo.png" width="123" height="29" alt="Kidoku">
+  <h1 data-ja="このページは、
+まだ日本語です。">This page was in Japanese.</h1>
+  <p data-ja="Kidokuは、日本語のビジュアルノベルを英語で遊べるようにするアプリです。モデルは自分のPCで動きます。">Kidoku does the same to visual novels, with a model that runs on your own PC. Point it at the game, press Translate, play it in English.</p>
+  <div class="press"><button class="btn go" id="start">▶ Translate</button><a class="btn go" id="take" href="#get">Get Kidoku</a><span class="hint" id="hint">Still in Japanese. Press it.</span></div>
+</section>
+
+<section class="window" id="window"><div class="pin">
+  <h2 data-ja="この眺めは、アプリの窓から。">This is the view from its window.</h2>
+  <img id="app" class="pix" src="media/window.webp" width="2200" height="1280" alt="The Kidoku window during a run: the game's folder and options on the left, Japanese and English lines in the log on the right, and a progress bar at 2100 of 2767 lines">
+</div></section>
+
+<section class="post" id="how"><div class="box"><header><i class="sticky">! STICKY</i><b data-ja="名無しの猫">Anonymous Cat</b><span>(=^ω^=)</span></header><div class="in one">
+  <h2 data-ja="このスレの使い方">How this thread works</h2>
+  <ol class="steps"><li><i>&gt;&gt;1</i><span data-ja="ゲームのフォルダーを選んで、エンジンがOKか確かめる。">Pick the game folder and check its engine is OK.</span></li><li><i>&gt;&gt;2</i><span data-ja="モデルを選ぶ。">Pick a model from your model server.</span></li><li><i>&gt;&gt;3</i><span data-ja="名前を正しく訳してほしければ、登場人物を書いておく。">List the characters, if you want their names right.</span></li></ol>
+  <p data-ja="あとは「Translate」を押すだけ。一行訳すたびにログの書き込みが増えて、月が満ちていきます。">Then press Translate. Each finished line lands in the log as a post, and the moon fills with progress. This page's moon does too.</p>
+</div></div></section>
+
+<section class="post" id="p1"><div class="box"><header><i>&gt;&gt;1</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="ゲーム">Game</span></header><div class="in">
+  <div><h2 data-ja="フォルダーを選ぶ。エンジンは自動で見つかる。">Pick the folder. It finds the engine.</h2><p data-ja="22種類のエンジンのファイルを読み書きできます。選ぶと、何を訳せるかが出ます。">Kidoku reads and writes the files of 22 engines. Pick one to see what it can change there.</p><div class="names" id="names"><noscript>Ren'Py, Unity, Liar-soft, RPG Maker MV/MZ, Malie, SiglusEngine, QLIE, Wolf RPG Editor, RealLive, CatSystem2, Majiro, YU-RIS, BGI/Ethornell, AdvHD, KiriKiri, Artemis, Softpal, FVP, RPG Maker XP/VX/Ace, RPG Maker 2000/2003, TyranoScript, NScripter</noscript></div></div>
+  <div class="fold"><div class="path"><div class="box well" id="path">H:\Games\MyVisualNovel\game</div><button class="btn needs-js" id="browse">Browse…</button></div><div class="found" id="found"><span class="tag ok">✓ OK</span><span>rpgmaker-mv/mz · ready</span></div>
+    <dl class="box well facts" id="facts"><dt data-ja="訳せるもの">What gets translated</dt><dd data-fact="2">Messages, choices, database, menu terms and plugin text</dd><dt data-ja="メニュー画像">Menu images</dt><dd data-fact="3">Short images, encrypted ones too</dd><dt data-ja="知っておくこと">Worth knowing</dt><dd data-fact="4">Other plugin settings stay Japanese until they're listed</dd></dl>
+    <p><a href="https://github.com/vVKamiVv/Kidoku/wiki/What-each-engine-can-do" data-ja="エンジンごとの詳しい説明">More on each engine</a></p></div>
+</div></div></section>
+
+<section class="post" id="p2"><div class="box"><header><i>&gt;&gt;2</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="モデル">Model</span></header><div class="in">
+  <div><h2 data-ja="一行が、一つの書き込み。">Every line is a post.</h2><p data-ja="モデルはOllamaを使って自分のPCで動くので、ゲームの文章は外に出ません。VNDBから取り込むときに送るのは、タイトルだけです。">The model runs on your own PC, through Ollama, so the game's text stays there. An import from VNDB sends only the title.</p>
+    <label class="slide needs-js" for="memory"><span id="mem">Memory: 12 earlier lines, about 91 lines a minute</span><input type="range" id="memory" min="6" max="24" step="1" value="12"></label>
+    <p><small data-ja="RTX 3060 Ti（8GB）で、ほかのソフトも動かして測りました。GPUが空いていれば、約2倍の速さでした。">Measured on an RTX 3060 Ti with 8 GB, with other programs using the card. A free card went about twice as fast.</small></p>
+    <p data-ja="5,000行のゲームなら、25分から1時間ほどです。">A 5,000-line game takes 25 minutes to an hour.</p></div>
+  <ol class="box well log" id="log"><li><i>&gt;&gt;7</i><span lang="ja">おはようございます、先輩。</span><b>Good morning, senpai.</b></li></ol>
+</div></div></section>
+
+<section class="post" id="p3"><div class="box"><header><i>&gt;&gt;3</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="ゲームデータ">Game Data</span></header><div class="in">
+  <div><h2 data-ja="だれが、傘を忘れた？">Who forgot the umbrella?</h2><p data-ja="日本語は「だれが」を言わなくても通じます。英語は通じません。登場人物の名前と性別を書いておけば、モデルは名前と代名詞を正しく訳します。">Japanese can leave out who did it. English can't. List the characters and their genders, and the model gets names and pronouns right.</p><p data-ja="空欄の性別は、前後のセリフから分かれば、画像モデルが埋めます。">Leave a gender blank, and an image model fills it in, if the lines around them make it clear.</p></div>
+  <div class="scene"><div class="cast" id="cast" role="group" aria-label="Who the line is about">
+      <button aria-pressed="true" data-w="She" data-o="her"><span lang="ja">澪</span><span>Mio</span><span data-ja="女">Female</span></button><button aria-pressed="false" data-w="He" data-o="his"><span lang="ja">陽斗</span><span>Haruto</span><span data-ja="男">Male</span></button></div>
+    <div class="says box well"><p lang="ja">傘を忘れたみたいです。</p><p class="en" data-ja="　" id="umbrella"><mark>She</mark> seems to have forgotten <u>her</u> umbrella.</p></div></div>
+</div></div></section>
+
+<section class="post" id="p4"><div class="box"><header><i>&gt;&gt;4</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="文字枠">Fit</span></header><div class="in one">
+  <div class="lead"><h2 data-ja="英語は、長い。">English is long.</h2><p data-ja="メッセージ枠は、日本語に合わせて作られています。長い文のスクリーンショットを一枚見せれば、Kidokuが枠の幅を測って、すべての文を折り返します。訳し直しはしません。">A game's message box was made for Japanese. Show Kidoku a screenshot of one long line. It measures the box and wraps everything to fit, without translating again.</p></div>
+  <div class="box well fit" id="fit"><p lang="ja">今日もいい天気なので、もしお忙しくなければ、駅まで一緒に歩きませんか？</p><p class="en" id="long" data-ja="　">Nice weather again today, so I was wondering whether you'd like to walk to the station together, if you aren't busy.</p></div>
+  <button class="btn needs-js" id="measure" data-ja="枠に合わせる…">Fit text to the box…</button>
+</div></div></section>
+
+<section class="post title" id="p5"><div class="screen">
+  <p class="game" data-ja="静かな夜">Quiet Night</p>
+  <div class="menu" id="menu" role="group" aria-label="A game's menu, repainted"><button><span>New Game</span></button><button><span>Continue</span></button><button><span>Settings</span></button><button><span>Quit</span><i></i></button></div>
+  <div class="box"><header><i>&gt;&gt;5</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="画像">Pictures</span></header><div class="in one">
+    <h2 data-ja="ボタンも、絵です。">Buttons are pictures too.</h2><p data-ja="メニューの文字は、打った文字ではなく絵です。Kidokuは文字を読み取り、画面ごとにまとめて訳し、英語を描き直します。">The words on a menu are drawn, not typed. Kidoku reads them, translates each screen together and paints the English in.</p>
+    <p data-ja="物語のモデルにまかせると、最後のボタンは「Game Over」になります。だから、別のモデルが二つを見比べて決めます。">Left to the story model, the last one becomes "Game Over". So another model judges between the two.</p></div></div>
+</div></section>
+
+<section class="post" id="p6"><div class="box"><header><i>&gt;&gt;6</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="よくあるミス">Slips</span></header><div class="in one">
+  <div class="lead"><h2 data-ja="本当の言葉は、どっち？">Which one is a word?</h2><p data-ja="絵の文字を読むモデルには、この二つが同じに見えることがあります。絵では決められないので、本当の日本語はどちらかと聞きます。順番を入れ替えて二度聞き、答えがそろったときだけ直します。">To a model reading a picture, these two can look the same. The picture can't settle it, so Kidoku asks which one is real Japanese. It asks both ways round, and only acts when both answers agree.</p></div>
+  <div class="twins" id="twins"><button data-ok="0" lang="ja">テパート</button><button data-ok="1" lang="ja">デパート</button></div><p id="told" aria-live="polite"></p>
+  <dl class="slips"><dt data-ja="意味を間違えたまま、自信がある">Sure of a wrong meaning</dt><dd data-ja="物語のモデルにも訳させて、三つ目のモデルが決めます。">The story model translates it too, and a third one judges.</dd><dt data-ja="形を日本語だと思う">Reads a shape as Japanese</dt><dd data-ja="日本語があるかどうかを、まず聞きます。">It's asked plainly whether there is any Japanese there.</dd><dt data-ja="隣の言葉で答えが変わる">Swayed by the label beside it</dt><dd data-ja="一つずつ、別々に確かめます。">Each label is checked on its own.</dd></dl>
+</div></div></section>
+
+<section class="post" id="p7"><div class="box"><header><i>&gt;&gt;7</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="ファイル">Files</span></header><div class="in">
+  <div><h2 data-ja="英語にして、また戻せる。">Into English, and back again.</h2>
+    <dl class="keep"><dt data-ja="戻す">Remove</dt><dd data-ja="変えるファイルは、先にすべてバックアップします。ボタン一つで元の日本語に戻ります。">Every file it changes is backed up first, and one button puts the Japanese back.</dd><dt data-ja="止める">Stop</dt><dd data-ja="いつ止めても、続きから始められます。">Stop whenever you like. Translate carries on from there.</dd><dt data-ja="分ける">Share</dt><dd data-ja="訳は小さなファイル一つになります。同じゲームのある別のPCに、モデルなしで入れられます。">The translation fits in one small file. Another PC with the same game installs it, no model needed.</dd></dl></div>
+  <figure><div class="shot" id="shot"><img src="media/showcase-ja.webp" width="800" height="629" alt="A scene in Japanese, as the game ships it"><img src="media/showcase-en.webp" width="800" height="629" alt="The same scene in English, with the name plate repainted"><span class="edge" aria-hidden="true"></span><input class="needs-js" type="range" id="cut" min="0" max="100" value="0" aria-label="How much of the scene is in English"></div><figcaption><span data-ja="動かして見比べてください。名札も描き直しています。">Drag to compare. The name plate is repainted too.</span> <span>Born Freaks! by Liar-Soft</span></figcaption></figure>
+</div></div></section>
+
+<section class="post" id="get"><div class="box"><header><i>&gt;&gt;8</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="ダウンロード">Get it</span></header><div class="in">
+  <div><h2 data-ja="Windows用。無料です。">Free, for Windows.</h2><a class="btn go big" href="https://github.com/vVKamiVv/Kidoku/releases/latest">Get Kidoku for Windows</a>
+    <p data-ja="アプリには署名がないので、Windowsが「発行元不明」と警告することがあります。「詳細情報」から「実行」を選んでください。管理者の権限はいりません。">The app isn't signed, so Windows may warn about an unknown publisher. Choose More info, then Run anyway. It needs no administrator rights.</p>
+    <p data-ja="Ollamaを起動してから、Kidokuを開きます。モデルはKidokuがダウンロードします。">Start Ollama, then open Kidoku. It downloads the models for you.</p><p><a href="https://ollama.com" data-ja="Ollamaを入手">Get Ollama</a></p></div>
+  <div class="card"><h3 data-ja="グラフィックボードのメモリは？">How much memory does your graphics card have?</h3><div class="names" id="gb"></div>
+    <div class="box well fits" id="fits" aria-live="polite"><b>VNTL Llama 8B</b><span class="tag ok">5.7 GB</span><p>The default. Gemma 3 12B adds menus and genders, slower on 8 GB.</p></div>
+    <p><small data-ja="GPUのメモリに、約6GBの空きが必要です。ゲームは、自分で持っているものを使ってください。">The default needs about 6 GB of the card's memory free. Please use games you own: there are no game files in the project.</small></p></div>
+</div></div></section>
+
+<section class="finale" id="read"><div class="pin"><p class="kanji" id="kanji" lang="ja" aria-hidden="true">既読</p><h2 id="end-word">Already read.</h2><p id="end-line">既読 is the mark on what has been read. It's the name of the app, and now it's true of this page.</p></div></section>
+</main>
+
+<footer class="post" id="done"><div class="box"><header><i>&gt;&gt;9</i><b data-ja="名無しの猫">Anonymous Cat</b><span data-ja="おしまい">Done</span></header><div class="in one">
+  <h2 data-ja="おつかれさまでした。GJ！">All done, GJ!</h2>
+  <form class="speak needs-js" id="speak"><label class="sr" for="words">A comment for the sky</label><input class="box well" id="words" maxlength="40" placeholder="nice TL (^o^)/" autocomplete="off"><button class="btn" data-ja="空に書き込む">Post it to the sky</button></form>
+  <p class="needs-js" data-ja="流れるのは、この画面の空だけです。どこにも送りません。猫は、いくつかの言葉を知っています。">It only crosses the sky in this window, and nothing is sent. The cat knows a few words.</p>
+  <div class="row"><a class="btn" href="https://vvkamivv.github.io/">TruEKami, the hub</a><a href="https://github.com/vVKamiVv/Kidoku">GitHub</a><a href="https://github.com/vVKamiVv/Kidoku/wiki" data-ja="ガイド">Guidebook</a><a href="https://github.com/vVKamiVv/Kidoku/wiki/Command-line" data-ja="コマンドライン">Command line</a><a href="https://github.com/vVKamiVv/Kidoku/issues/new/choose" data-ja="問題を報告する">Report a problem</a><button class="link needs-js" id="again" data-ja="上に戻る">Read it in Japanese again</button></div>
+  <div class="row small"><img class="pix" src="media/badge.png" width="88" height="31" alt="Kidoku, local model"><span>best viewed at night with a warm GPU (^_^)</span></div>
+  <p class="small">GNU GPL, version 3. The window is made with Slint.</p>
+</div></div></footer>
+
+<div class="bar needs-js"><button class="btn go" id="run">▶ Translate</button><button class="btn" id="stop" disabled>■ Stop</button><div class="meter" id="meter" role="progressbar" aria-label="Lines of this page read" aria-valuemin="0" aria-valuemax="100"><i></i></div><output id="count"></output><button class="btn undo" id="undo" disabled>Remove translation</button></div>
+<script src="engines.js"></script><script src="night.js"></script><script src="site.js"></script>
+</body>
+</html>
