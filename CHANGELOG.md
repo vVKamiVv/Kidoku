@@ -12,8 +12,8 @@ numbers don't follow [Semantic Versioning](https://semver.org): a small update c
 
 ### Fixed
 
-- **Setup:** installing failed when the folder or your Windows user name had letters from outside your PC's language, such
-  as Japanese on an English PC.
+- **Setup:** installing failed when the folder or your Windows user name had a curly apostrophe, or letters from outside
+  your PC's language, such as Japanese on an English PC.
 - **Game tab:** when Ollama isn't running or has no model yet, Kidoku says what to do next. It used to say "Ready to
   translate."
 
