@@ -895,7 +895,7 @@ export component AppWindow inherits Window {
     in-out property <string> game;
     in-out property <string> reference;
     in-out property <string> url: "http://127.0.0.1:11434";
-    in-out property <string> model: "gemma3:12b";
+    in-out property <string> model;
     in property <[string]> models;
     in-out property <string> label;
     in-out property <bool> retranslate;
@@ -925,6 +925,8 @@ export component AppWindow inherits Window {
     in property <int> server-state;
     in property <bool> can-translate;
     in property <bool> running;
+    in property <bool> translating; // the run Stop can end; sharing and removing only set `running`
+    property <bool> busy: running || fetching || importing; // one job at a time: an update closes the app when it's here
     in property <float> progress;
     in property <string> status-text: "Pick a game folder to start.";
     in property <string> percent;
@@ -983,14 +985,12 @@ export component AppWindow inherits Window {
     // These only colour the mood: if the Rust wording changes, nothing else breaks.
     property <bool> run-failed: status-text.ends-with("see the log below.");
     property <bool> stopped: status-text.starts-with("Stopped");
-    property <bool> setup-failed: engine-state == 3 || server-state == 3;
     property <bool> finished: status-text.starts-with("Done"); // percent stays at 100% after a run
-    property <bool> downloading: status-text.starts-with("Downloading"); // the model download sets no `running`
-    // The thread's mood: running beats error beats warning beats done beats idle.
-    property <int> mood: running || downloading ? 4 : run-failed || setup-failed ? 3 : stopped || engine-state == 2 || server-state == 2 ? 2 : finished ? 1 : 0;
-    property <string> mood-word: running || downloading ? "LIVE" : run-failed || setup-failed ? "ERROR" : stopped ? "STOPPED" : mood == 2 ? "CHECK" : finished ? "DONE" : "QUIET";
+    // The thread's mood: running beats error beats done beats a tab that wants a look beats idle.
+    property <int> mood: busy ? 4 : run-failed ? 3 : finished ? 1 : stopped || engine-state == 2 || server-state == 3 ? 2 : 0;
+    property <string> mood-word: mood == 4 ? "LIVE" : mood == 3 ? "ERROR" : mood == 1 ? "DONE" : stopped ? "STOPPED" : mood == 2 ? "CHECK" : "QUIET";
     property <int> cat-pose: mood == 4 ? (mod(tick, 12) < 2 ? 5 : 4) : mood == 3 ? 3 : mood == 2 ? 2 : mood == 1 ? 1 : 0;
-    property <string> cat-says: running || downloading ? "" : run-failed ? "oh no, read the newest post" : setup-failed ? "one tab has an error, have a look" : stopped ? "stopped. Translate picks it up again" : mood == 2 ? "hmm? one tab wants a look" : finished ? "all done, GJ!  8888888" : "quiet night…";
+    property <string> cat-says: mood == 4 ? "" : mood == 3 ? "oh no, read the newest post" : mood == 1 ? "all done, GJ!  8888888" : stopped ? "stopped. Translate picks it up again" : mood == 2 ? "hmm? one tab wants a look" : "quiet night…";
     // Only the rows on screen exist, so a whole game's lines cost no more than a screenful.
     property <int> posts: rows.length; // rows, not posts: a translated line takes two
     property <int> last-number: posts > 0 ? rows[posts - 1].number : 4;
@@ -1029,7 +1029,7 @@ export component AppWindow inherits Window {
                     }
                     Button { text: "What's new"; clicked => { root.side = 2; } }
                     Button { text: "Later"; enabled: !root.fetching; clicked => { root.update-later(); } }
-                    Button { text: "Update"; kind: 1; enabled: !root.running && !root.fetching; clicked => { root.update-now(); } }
+                    Button { text: "Update"; kind: 1; enabled: !root.busy; clicked => { root.update-now(); } }
                 }
             }
 
@@ -1091,19 +1091,19 @@ export component AppWindow inherits Window {
                                         }
                                         if root.offers.fit: HorizontalLayout {
                                             alignment: start;
-                                            Button { text: "Fit text to the box…"; accessible-label: "Measure the message box from a screenshot"; enabled: !root.running; clicked => { root.fit-box(); } }
+                                            Button { text: "Fit text to the box…"; accessible-label: "Measure the message box from a screenshot"; enabled: !root.busy; clicked => { root.fit-box(); } }
                                         }
                                         if root.offers.images: HorizontalLayout {
                                             alignment: start;
-                                            Button { kind: 3; text: "Read menus again…"; accessible-label: "Forget what was read in the menu images and their English"; enabled: !root.running; clicked => { root.forget-menus(); } }
+                                            Button { kind: 3; text: "Read menus again…"; accessible-label: "Forget what was read in the menu images and their English"; enabled: !root.busy; clicked => { root.forget-menus(); } }
                                         }
                                     }
                                     Post {
                                         title: "Share";
                                         HorizontalLayout {
                                             alignment: start; spacing: 8px;
-                                            Button { text: "Share translation…"; accessible-label: "Save this game's translation in a file for another PC"; enabled: !root.running; clicked => { root.share-translation(); } }
-                                            Button { text: "Install shared…"; accessible-label: "Install a translation file made on another PC"; enabled: !root.running; clicked => { root.install-translation(); } }
+                                            Button { text: "Share translation…"; accessible-label: "Save this game's translation in a file for another PC"; enabled: root.can-translate && !root.busy; clicked => { root.share-translation(); } }
+                                            Button { text: "Install shared…"; accessible-label: "Install a translation file made on another PC"; enabled: root.can-translate && !root.busy; clicked => { root.install-translation(); } }
                                         }
                                         Text { text: "Another PC with the same game installs it without a model."; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
                                     }
@@ -1120,27 +1120,27 @@ export component AppWindow inherits Window {
                                         Field { text: "Server"; Input { text <=> root.url; label: "Server"; edited => { root.refresh-models(); } } }
                                         Field {
                                             text: "Model";
-                                            Drop { items: root.models; current: root.model; label: "Model"; list-width: parent.width; empty-text: "No models yet, see Model Download"; picked(value) => { root.model = value; } }
+                                            Drop { items: root.models; current: root.model; label: "Model"; list-width: parent.width; empty-text: "See Model Download"; picked(value) => { root.model = value; } }
                                             Button { text: "Refresh"; clicked => { root.refresh-models(); } }
                                         }
                                         Status { text: root.server-text; state: root.server-state; }
                                     }
                                     Post {
-                                        title: "Image model  ·  menu images, names, menus";
-                                        Drop { items: root.models; current: root.vision-model; label: "Image model"; list-width: parent.width; empty-text: "No models yet, see Model Download"; picked(value) => { root.vision-model = value; } }
+                                        title: "Image model  ·  menus, names, genders";
+                                        Drop { items: root.models; current: root.vision-model; label: "Image model"; list-width: parent.width; empty-text: "See Model Download"; picked(value) => { root.vision-model = value; } }
                                     }
                                     Post {
                                         title: "Menu reading model  ·  optional";
                                         hint: "Reads the Japanese in menu pictures. The image model still writes their English.";
                                         Drop {
                                             items: root.reading-choices; current: root.reading-model == "" ? root.same-as-image : root.reading-model;
-                                            label: "Menu reading model"; list-width: parent.width; empty-text: "No models yet, see Model Download";
+                                            label: "Menu reading model"; list-width: parent.width; empty-text: "See Model Download";
                                             picked(value) => { root.reading-model = value == root.same-as-image ? "" : value; }
                                         }
                                     }
                                     Post {
                                         title: "Memory  ·  VN models only";
-                                        hint: "Earlier lines the model sees. More reads better, and it can change during a run.";
+                                        hint: "Earlier lines the model sees. More helps, and you can change it during a run.";
                                         Row {
                                             Steps { minimum: 6; maximum: 24; value <=> root.history; label: "Earlier lines the model sees"; }
                                             Quiet { text: root.history + " lines"; color: Theme.text; width: 56px; horizontal-alignment: right; }
@@ -1169,7 +1169,7 @@ export component AppWindow inherits Window {
                                         Input { text <=> root.vndb-query; label: "Title or VNDB id"; placeholder: "Game title, or a VNDB id like v17"; }
                                         HorizontalLayout {
                                             alignment: start;
-                                            Button { text: "Import VN data from VNDB"; enabled: !root.running && !root.importing; clicked => { root.import-vndb(); } }
+                                            Button { text: "Import VN data from VNDB"; enabled: !root.busy; clicked => { root.import-vndb(); } }
                                         }
                                     }
                                     Post {
@@ -1281,7 +1281,7 @@ export component AppWindow inherits Window {
                                         title: "All in one  ·  the set tested together";
                                         hint: "Not sure which to get? Get this.";
                                         Offer {
-                                            item: root.all-offer; busy: root.fetching || root.running;
+                                            item: root.all-offer; busy: root.busy;
                                             chosen: root.model == root.all-picks[0] && root.vision-model == root.all-picks[1] && root.reading-model == root.all-picks[2];
                                             get => { root.get-model(root.all-offer.model); }
                                             pick => { root.model = root.all-picks[0]; root.vision-model = root.all-picks[1]; root.reading-model = root.all-picks[2]; }
@@ -1291,7 +1291,7 @@ export component AppWindow inherits Window {
                                         title: "Text models  ·  translate the story";
                                         hint: "Get the largest your graphics card holds.";
                                         for offer in root.text-offers: Offer {
-                                            item: offer; chosen: offer.model == root.model; busy: root.fetching || root.running;
+                                            item: offer; chosen: offer.model == root.model; busy: root.busy;
                                             get => { root.get-model(offer.model); }
                                             pick => { root.model = offer.model; }
                                         }
@@ -1301,7 +1301,7 @@ export component AppWindow inherits Window {
                                         hint: "General models can refuse adult text.";
                                         for offer in root.image-offers: Offer {
                                             // the reading model is picked as one, not as the image model
-                                            item: offer; busy: root.fetching || root.running;
+                                            item: offer; busy: root.busy;
                                             chosen: !offer.always && (offer.model == root.all-picks[2] ? offer.model == root.reading-model : offer.model == root.vision-model);
                                             get => { root.get-model(offer.model); }
                                             pick => { if offer.model == root.all-picks[2] { root.reading-model = offer.model; } else { root.vision-model = offer.model; } }
@@ -1341,7 +1341,7 @@ export component AppWindow inherits Window {
                                         if root.news != "": Text { text: root.news; font-size: 13px; color: Theme.text; wrap: word-wrap; }
                                         if root.update-version != "": Row {
                                             alignment: start;
-                                            Button { text: "Update"; kind: 1; enabled: !root.running && !root.fetching; clicked => { root.update-now(); } }
+                                            Button { text: "Update"; kind: 1; enabled: !root.busy; clicked => { root.update-now(); } }
                                         }
                                     }
                                     Post {
@@ -1368,7 +1368,7 @@ export component AppWindow inherits Window {
                                             Text {
                                                 horizontal-stretch: 1; vertical-alignment: center;
                                                 text: root.status-text; font-weight: 700; wrap: word-wrap; accessible-live-region: polite;
-                                                color: mood == 3 ? Theme.bad : mood == 2 ? Theme.moon : mood == 1 ? Theme.ok : Theme.text;
+                                                color: root.run-failed ? Theme.bad : root.stopped ? Theme.moon : root.finished ? Theme.ok : Theme.text;
                                             }
                                             VerticalLayout { alignment: center; Switch { text: "SHOW LINES"; on <=> root.show-lines; } }
                                             VerticalLayout { alignment: center; HitCounter { value: root.last-number; accessible-role: text; accessible-label: "Posts in the thread"; accessible-value: root.last-number; } }
@@ -1455,8 +1455,8 @@ export component AppWindow inherits Window {
                 height: 56px; line: Theme.frame; face: Theme.board;
                 HorizontalLayout {
                     padding: 8px; spacing: 8px;
-                    go := Button { width: 142px; kind: 1; text: "Translate"; text-size: 16px; icon: "M 0 0 L 2 0 L 2 1 L 4 1 L 4 2 L 6 2 L 6 3 L 8 3 L 8 4 L 10 4 L 10 5 L 12 5 L 12 7 L 10 7 L 10 8 L 8 8 L 8 9 L 6 9 L 6 10 L 4 10 L 4 11 L 2 11 L 2 12 L 0 12 Z"; enabled: root.can-translate && !root.running && !root.fetching; clicked => { root.translate(); } }
-                    halt := Button { width: 96px; kind: 2; text: "Stop"; text-size: 14px; icon: "M 1 1 L 11 1 L 11 11 L 1 11 Z"; enabled: root.running; clicked => { root.stop(); } }
+                    go := Button { width: 142px; kind: 1; text: "Translate"; text-size: 16px; icon: "M 0 0 L 2 0 L 2 1 L 4 1 L 4 2 L 6 2 L 6 3 L 8 3 L 8 4 L 10 4 L 10 5 L 12 5 L 12 7 L 10 7 L 10 8 L 8 8 L 8 9 L 6 9 L 6 10 L 4 10 L 4 11 L 2 11 L 2 12 L 0 12 Z"; enabled: root.can-translate && !root.busy; clicked => { root.translate(); } }
+                    halt := Button { width: 96px; kind: 2; text: "Stop"; text-size: 14px; icon: "M 1 1 L 11 1 L 11 11 L 1 11 Z"; enabled: root.translating; clicked => { root.stop(); } }
                     VerticalLayout {
                         horizontal-stretch: 1; padding-left: 4px; alignment: center;
                         Progress { value: root.progress; }
@@ -1466,7 +1466,7 @@ export component AppWindow inherits Window {
                         Text { text: root.percent; font-family: Theme.mono; font-size: 13px; color: Theme.text; horizontal-alignment: right; }
                         if root.time-left != "": Text { text: root.time-left; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
                     }
-                    Button { kind: 3; text: "Remove translation"; enabled: !root.running; clicked => { root.remove(); } }
+                    Button { kind: 3; text: "Remove translation"; enabled: !root.busy; clicked => { root.remove(); } }
                 }
             }
         }
