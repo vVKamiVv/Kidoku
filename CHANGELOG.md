@@ -3,7 +3,7 @@
 What changed in each release, grouped by type as in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version
 numbers don't follow [Semantic Versioning](https://semver.org): a small update can add features too.
 
-## Unreleased
+## v0.2.2 — 2026-12-25
 
 ### Added
 
@@ -12,6 +12,8 @@ numbers don't follow [Semantic Versioning](https://semver.org): a small update c
 
 ### Fixed
 
+- **Setup:** installing failed when the folder or your Windows user name had letters from outside your PC's language, such
+  as Japanese on an English PC.
 - **Game tab:** when Ollama isn't running or has no model yet, Kidoku says what to do next. It used to say "Ready to
   translate."
 
