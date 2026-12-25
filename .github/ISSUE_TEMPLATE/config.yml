@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Guidebook
+    url: https://github.com/vVKamiVv/Kidoku/wiki/When-something-goes-wrong
+    about: What to try first when something goes wrong.
