@@ -7,7 +7,7 @@
 use crate::word;
 use crate::kirikiri::{box_width, Layout, Script};
 use crate::pipeline::Line;
-use crate::{backup, extend_file, files_under, ours, write_whole, R};
+use crate::{add_with, backup, extend_file, files_under, ours, stamp, updated, R};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -131,20 +131,26 @@ impl Archive {
         if top[2] != b'6' && top[2] != b'8' {
             return Err(format!("This Artemis archive is version {}, and only versions 6 and 8 are supported so far.", top[2] as char));
         }
+        let bad = || format!("{}: the archive's index is damaged", path.display());
+        let head_size = HEAD + word(&top, 3);
+        if head_size as u64 > len {
+            return Err(bad());
+        }
         let mut head = top.to_vec();
-        head.resize(HEAD + word(&top, 3), 0);
+        head.resize(head_size, 0);
         f.read_exact(&mut head[HEAD..]).map_err(err)?;
+        let num = |p: usize| head.get(p..p + 4).map(|b| word(b, 0)).ok_or_else(bad);
         // `u32 count`, then rows of `u32 name size, name, u32 0, u32 offset, u32 size`
         let (mut items, mut p) = (Vec::new(), HEAD + 4);
-        for _ in 0..word(&head, HEAD) {
-            let name_size = word(&head, p);
-            let raw = head[p + 4..p + 4 + name_size].to_vec();
+        for _ in 0..num(HEAD)? {
+            let name_size = num(p)?;
+            let raw = head.get(p + 4..p + 4 + name_size).ok_or_else(bad)?.to_vec();
             let name = match std::str::from_utf8(&raw) {
                 Ok(name) => name.to_string(),
                 Err(_) => encoding_rs::SHIFT_JIS.decode_without_bom_handling(&raw).0.into_owned(),
             }.replace('\\', "/");
             p += 4 + name_size + 4;
-            items.push(Item { name, raw, row: p, start: word(&head, p) as u64, size: word(&head, p + 4) });
+            items.push(Item { name, raw, row: p, start: num(p)? as u64, size: num(p + 4)? });
             p += 8;
         }
         let key = (top[2] == b'8').then(|| sha1(&head[HEAD..]));
@@ -190,13 +196,12 @@ fn patch_path(last: &Path) -> PathBuf {
     }
 }
 
-/// Writes our own archive after the game's and reads it back. It's marked before it's written: an
-/// unmarked file would look like the game's own.
+/// Writes our own archive after the game's and reads it back.
 fn write_patch(last: &Path, files: &BTreeMap<Vec<u8>, Vec<u8>>) -> R<()> {
     let path = patch_path(last);
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    fs::write(ours(&path), "").map_err(err)?;
-    write_whole(&path, &pf8(files)).map_err(err)?;
+    let bytes = pf8(files);
+    add_with(&path, &crate::sum(&bytes), &mut |w| w.write_all(&bytes).map_err(err))?;
     let back = Archive::read(&path, &path)?.ok_or("our archive didn't read back")?;
     let mut f = fs::File::open(&path).map_err(err)?;
     for item in &back.items {
@@ -207,9 +212,18 @@ fn write_patch(last: &Path, files: &BTreeMap<Vec<u8>, Vec<u8>>) -> R<()> {
     Ok(())
 }
 
+/// Takes our mark off an archive that a game update put in place of ours.
+fn unmark_replaced(p: &Path) -> R<()> {
+    if ours(p).exists() && updated(p) {
+        fs::remove_file(ours(p)).and_then(|_| fs::remove_file(stamp(p))).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
 /// `root.pfs`, then `root.pfs.000` and on: a later one replaces earlier files.
 fn archives(game: &Path) -> R<Vec<Archive>> {
     let mut paths = archive_paths(game)?;
+    paths.iter().try_for_each(|p| unmark_replaced(p))?;
     paths.retain(|p| !ours(p).exists());
     paths.sort();
     let mut out = Vec::new();
@@ -539,6 +553,39 @@ mod tests {
         assert_eq!(crate::restore(&dir).unwrap(), (1, 0));
         assert!(!patch.exists() && !ours(&patch).exists() && crate::backups(&dir).is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_archive_a_game_update_puts_in_place_of_ours_is_the_games() {
+        let dir = game("root.pfs", pf8(&BTreeMap::from([(b"a.iet".to_vec(), script())])));
+        let patch = dir.join("root.pfs.000");
+        let write = || install(&dir, &|_| Some("A line".to_string()), &|_| None).unwrap();
+        write();
+        let update = pf8(&BTreeMap::from([(b"a.iet".to_vec(), sjis("新しい文です[np]\r\n"))]));
+        fs::write(&patch, &update).unwrap();
+        assert_eq!(Game::open(&dir).unwrap().lines()[0].2, "新しい文です");
+        write();
+        assert!(dir.join("root.pfs.001").exists(), "ours goes after it");
+        crate::restore(&dir).unwrap();
+        assert!(!dir.join("root.pfs.001").exists());
+        assert_eq!(fs::read(&patch).unwrap(), update, "neither written over nor taken away");
+
+        fs::write(ours(&patch), "").unwrap(); // an older Kidoku's mark, with no stamp
+        assert_eq!(Game::open(&dir).unwrap().lines()[0].2, "台詞です");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_damaged_index_is_refused() {
+        let whole = pfs(b'6', &[("a.iet", script())]);
+        // how many files, how long the name is, how big the index is
+        for at in [HEAD, HEAD + 4, 3] {
+            let mut b = whole.clone();
+            b[at..at + 4].fill(0xFF);
+            let dir = game("root.pfs", b);
+            assert!(Game::open(&dir).err().unwrap().contains("damaged"));
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

@@ -230,6 +230,9 @@ impl Archive {
     fn file(&self, f: &mut fs::File, e: &Entry) -> R<Vec<u8>> {
         let mut out = Vec::new();
         for &(packed, at, size) in &e.segments {
+            if at.saturating_add(size) > self.len {
+                return Err(format!("{} runs past the end of the archive", e.name));
+            }
             let mut b = vec![0; size as usize];
             f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut b)).map_err(|err| format!("{}: {err}", e.name))?;
             if packed {
@@ -911,7 +914,14 @@ impl Game {
             let archive = &archives[a];
             let from = if backup(&archive.path).exists() { backup(&archive.path) } else { archive.path.clone() };
             let mut f = fs::File::open(from).map_err(|e| e.to_string())?;
-            let bytes = unscrambled(archive.file(&mut f, &archive.entries[i])?);
+            let raw = archive.file(&mut f, &archive.entries[i])?;
+            let wrong = archive.entries[i].hash.is_some_and(|h| adler32(&raw) != h);
+            let bytes = unscrambled(raw);
+            // still encrypted: control codes all over. A wrong checksum, or a stray one, may only be a careless packer's
+            let codes = || bytes.iter().filter(|c| **c < b' ' && !b"\t\n\x0b\x0c\r\x1a".contains(c)).count();
+            if wrong && !bytes.starts_with(&[0xFF, 0xFE]) && codes() > 1 + bytes.len() / 100 {
+                continue;
+            }
             if name.ends_with(".ks") {
                 scripts.push((a, i, Script::read(name, &bytes, &mut widths)));
             } else if let Some((text, coding)) = tjs_text(&bytes) {
@@ -962,6 +972,14 @@ pub fn install(game: &Path, line: &dyn Fn(&str) -> Option<String>) -> R<usize> {
         }
         if new.is_empty() {
             continue;
+        }
+        if let Some(crypt) = &archive.crypt {
+            for (_, bytes) in new.iter_mut().filter(|(i, _)| archive.entries[*i].sealed.get()) {
+                // the key comes from the checksum, and one may be unknown: an empty row at the end gives another
+                while crypt.seal(bytes, adler32(bytes)).is_none() {
+                    bytes.extend(if bytes.starts_with(&[0xFF, 0xFE]) { &b"\n\0"[..] } else { b"\n" });
+                }
+            }
         }
         archive.replace(&new)?;
         let mut back = Archive::read(&archive.path, &archive.path)?.ok_or("the archive didn't read back")?;
@@ -1202,6 +1220,69 @@ mod tests {
         assert!(text.contains("Line.") && !text.contains("一行目"), "{text}");
         assert_eq!(a.file(&mut f, &a.entries[1]).unwrap(), b"picture");
         drop(f);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// An archive of one script, kept as `stored` under the checksum of `plain`.
+    fn one_script(plain: &[u8], stored: &[u8]) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        out.extend([0; 8]);
+        let index = entry("a.ks", out.len() as u64, plain, stored.len() as u64, 0);
+        out.extend(stored);
+        let at = (out.len() as u64).to_le_bytes();
+        out[MAGIC.len()..MAGIC.len() + 8].copy_from_slice(&at);
+        out.push(0);
+        out.extend((index.len() as u64).to_le_bytes());
+        out.extend(index);
+        out
+    }
+
+    #[test]
+    fn a_script_still_encrypted_is_skipped_and_one_with_only_a_wrong_checksum_is_not() {
+        let script = sjis(&"地の文です[p]\r\n".repeat(80));
+        let dir = game("");
+        let path = dir.join("data.xp3");
+        fs::write(&path, one_script(b"another file", &script)).unwrap();
+        assert_eq!(Game::open(&dir).unwrap().lines().len(), 80);
+        fs::write(&path, one_script(b"another file", &[&script[..], b"\0"].concat())).unwrap();
+        assert_eq!(Game::open(&dir).unwrap().lines().len(), 80, "one stray code is no encryption");
+        // a filter nobody knows, that leaves some Japanese readable
+        let junk: Vec<u8> = script.iter().enumerate().map(|(i, b)| if i % 7 == 0 { b ^ 0x55 } else { *b }).collect();
+        fs::write(&path, one_script(&script, &junk)).unwrap();
+        assert!(Game::open(&dir).err().unwrap().contains("encrypted"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_script_whose_new_key_is_unknown_gets_another_one() {
+        let script = sjis(&"地の文です[p]\r\n".repeat(80));
+        let dir = game("");
+        let path = dir.join("data.xp3");
+        let fold = |b: &[u8]| adler32(b).to_le_bytes().iter().fold(0, |x, c| x ^ c);
+        let write = || install(&dir, &|_| Some("Line.".into()));
+        // the filter's bias is what the translated script's checksum folds to, so its key comes out as 0
+        fs::write(&path, one_script(&script, &script)).unwrap();
+        write().unwrap();
+        let a = Archive::read(&path, &path).unwrap().unwrap();
+        let key = fold(&script) ^ fold(&a.file(&mut fs::File::open(&path).unwrap(), &a.entries[0]).unwrap());
+        assert_ne!(key, 0);
+        fs::remove_file(backup(&path)).unwrap();
+
+        let stored: Vec<u8> = script.iter().map(|b| b ^ key).collect();
+        fs::write(&path, one_script(&script, &stored)).unwrap();
+        assert_eq!(write(), Ok(80));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_past_the_end_of_the_archive_is_refused() {
+        let dir = game("");
+        let path = dir.join("data.xp3");
+        let mut b = one_script(b"text", b"text");
+        let at = b.windows(4).position(|w| w == b"segm").unwrap() + 12;
+        b[at + 20..at + 28].fill(0xFF);
+        fs::write(&path, b).unwrap();
+        assert!(Game::open(&dir).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 

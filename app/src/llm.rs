@@ -469,7 +469,7 @@ pub fn translate_pieces(chat: &dyn Chat, system: &str, markup: &Regex, sp: &str,
         parts[i] = if needs_space { format!(" {t}") } else { t };
     }
     let rebuilt: String = parts.iter().enumerate().map(|(k, p)| format!("{p}{}", tags.get(k).unwrap_or(&""))).collect();
-    Ok(same_markup(markup, src, &rebuilt).then_some(rebuilt))
+    Ok((same_markup(markup, src, &rebuilt) && !runaway(src, &rebuilt)).then_some(rebuilt))
 }
 
 #[cfg(test)]
@@ -672,6 +672,8 @@ pub(crate) mod tests {
         assert_eq!(translate_pieces(&chat, "", &MARKUP, "x", "待って{w}えっ！").unwrap().unwrap(), "Wait{w}...Huh!");
         assert_eq!(translate_pieces(&Scripted::new(&[]), "", &MARKUP, "x", "{w}……").unwrap(), None);
         assert_eq!(translate_pieces(&Scripted::new(&["1:"]), "", &MARKUP, "x", "{i}あ{/i}").unwrap(), None);
+        let rambling = Fake(|_: &str| Ok(format!("1: {}", "and so on ".repeat(200))));
+        assert_eq!(translate_pieces(&rambling, "", &MARKUP, "x", "あ").unwrap(), None);
         assert_eq!(translate_pieces(&Scripted::new(&["1:\n2: laughed"]), "", &MARKUP, "x", "[na]は{w}笑った").unwrap().unwrap(), "[na]{w} laughed");
     }
 }

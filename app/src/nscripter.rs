@@ -106,7 +106,8 @@ impl Game {
         while n < lines.len() {
             let t = lines[n].text.trim();
             if let Some(c) = WINDOW.captures(&lines[n].text) {
-                box_size = (c[1].parse().unwrap_or(DEFAULT_BOX.0), c[2].parse().unwrap_or(DEFAULT_BOX.1));
+                let size = |i: usize, usual| c[i].parse().ok().filter(|&n| n > 0).unwrap_or(usual);
+                box_size = (size(1, DEFAULT_BOX.0), size(2, DEFAULT_BOX.1));
             }
             let word = t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("").to_lowercase();
             list = (list && t.starts_with('"')) || SHOWN.contains(&word.as_str());
@@ -255,6 +256,15 @@ mod tests {
         let name = |n: &str| (n == "太郎").then(|| "Taro".to_string());
         install(&dir, &|k| (k == "1:said").then(|| "\"Hello\"".to_string()), &name).unwrap();
         assert!(written(&dir).contains("*start\n`Taro \"Hello\"\\\n彼は"), "{}", written(&dir));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_window_of_no_size_is_taken_as_the_usual_one() {
+        let dir = game("setwindow 0,0,0,0\n*start\n地の文です\\\n");
+        install(&dir, &|_| Some("word ".repeat(30)), &|_| None).unwrap();
+        let g = Game::open(&dir).unwrap();
+        assert_eq!((g.letters, g.rows), (DEFAULT_BOX.0 * 2, DEFAULT_BOX.1));
         let _ = fs::remove_dir_all(dir);
     }
 

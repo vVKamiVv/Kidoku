@@ -35,6 +35,7 @@ struct Reader<'a> {
     p: usize,
     symbols: Vec<String>,
     objects: Vec<Option<(Value, Place)>>,
+    depth: usize,
 }
 
 impl Reader<'_> {
@@ -92,7 +93,7 @@ impl Reader<'_> {
                 self.symbols.get(i).cloned().ok_or_else(|| "bad Marshal symbol link".to_string())
             }
             b'I' => {
-                let name = self.symbol()?;
+                let name = self.deeper(Self::symbol)?;
                 for _ in 0..self.int()? {
                     self.symbol()?;
                     self.value()?;
@@ -120,7 +121,22 @@ impl Reader<'_> {
         Ok((values, places))
     }
 
+    /// Games nest a dozen or two deep; a damaged file could go on until the stack is full.
+    fn deeper<T>(&mut self, read: fn(&mut Self) -> R<T>) -> R<T> {
+        if self.depth == 128 {
+            return Err("Marshal data is nested too deep".into());
+        }
+        self.depth += 1;
+        let out = read(self);
+        self.depth -= 1;
+        out
+    }
+
     fn value(&mut self) -> R<(Value, Place)> {
+        self.deeper(Self::object)
+    }
+
+    fn object(&mut self) -> R<(Value, Place)> {
         let at = self.p;
         let done = |slot: Option<usize>, r: &mut Self, v: (Value, Place)| {
             if let Some(i) = slot {
@@ -232,7 +248,7 @@ fn parse(bytes: &[u8]) -> R<(Value, Place)> {
     if bytes.get(..2) != Some(&[4, 8]) {
         return Err("not Marshal 4.8 data".into());
     }
-    Reader { b: bytes, p: 2, symbols: Vec::new(), objects: Vec::new() }.value()
+    Reader { b: bytes, p: 2, symbols: Vec::new(), objects: Vec::new(), depth: 0 }.value()
 }
 
 fn packed(n: usize) -> Vec<u8> {
@@ -365,7 +381,7 @@ impl Archive {
                 while p < bytes.len() {
                     let n = (u32_at(&bytes, p)? ^ key) as usize;
                     (key, p) = (next_key(key), p + 4);
-                    let mut name = Vec::with_capacity(n);
+                    let mut name = Vec::new();
                     for &c in bytes.get(p..p + n).ok_or("the archive ends early")? {
                         name.push(c ^ key as u8);
                         key = next_key(key);
@@ -746,10 +762,10 @@ mod tests {
     fn packed_numbers_read_back() {
         for n in [0usize, 1, 122, 123, 255, 256, 70_000] {
             let b = packed(n);
-            let mut r = Reader { b: &b, p: 0, symbols: Vec::new(), objects: Vec::new() };
+            let mut r = Reader { b: &b, p: 0, symbols: Vec::new(), objects: Vec::new(), depth: 0 };
             assert_eq!(r.int().unwrap(), n as i64);
         }
-        let mut r = Reader { b: &[0xFE, 0x10, 0xFF], p: 0, symbols: Vec::new(), objects: Vec::new() };
+        let mut r = Reader { b: &[0xFE, 0x10, 0xFF], p: 0, symbols: Vec::new(), objects: Vec::new(), depth: 0 };
         assert_eq!(r.int().unwrap(), -240);
     }
 
@@ -758,6 +774,17 @@ mod tests {
         let (v, _) = parse(&small_map()).unwrap();
         assert_eq!(v["displayName"], "村");
         assert_eq!(list(&v), ["こんにちは", "元気です"]);
+    }
+
+    #[test]
+    fn damaged_data_is_refused() {
+        // lists in lists, then names in names, without end
+        for (start, nested) in [(&b""[..], &b"[\x06"[..]), (b"o", b"I")] {
+            let b = [&[4, 8], start, &nested.repeat(200_000)].concat();
+            assert!(parse(&b).err().unwrap().contains("deep"));
+        }
+        // a name of 4 GB
+        assert!(Archive::read([&b"RGSSAD\0\x01"[..], &(!KEY_V1).to_le_bytes()].concat()).is_err());
     }
 
     #[test]

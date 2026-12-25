@@ -114,7 +114,7 @@ fn apply_official(o: &Options, dump: &Dump, cache: &mut Cache, work: &Path, log:
         // lets "Remove translation" find them again
         let list: Vec<&String> = files.iter().chain(&fonts).collect();
         let text: String = list.iter().map(|f| format!("{f}\n")).collect();
-        std::fs::write(tl_dir(&o.game, &o.lang).join("vntl_files.txt"), text).map_err(|e| e.to_string())?;
+        crate::write_whole(&tl_dir(&o.game, &o.lang).join("vntl_files.txt"), text.as_bytes()).map_err(|e| e.to_string())?;
     }
     let style = match cache.style.code.is_empty() {
         true => "none".to_string(),
@@ -199,6 +199,9 @@ pub fn fit_labels(chat: &dyn Chat, system: &str, dump: &Dump, cache: &mut Cache,
     let name_values: HashSet<String> = name_vars(dump).into_values().flatten().collect();
     let is_label = |jp: &str| kind.get(jp) == Some(&"ui") && !name_values.contains(jp);
     cache.fit.retain(|jp, _| is_label(jp));
+    if is_vntl(chat.model()) {
+        return Ok(()); // it takes no instructions: whatever it says back would become the label
+    }
     // attempts so far for this English text (0 when it changed or is new)
     let attempts = |cache: &Cache, jp: &str, en: &str| -> u64 {
         match cache.fit.get(jp) {
@@ -896,6 +899,9 @@ fn translate_unity(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), cancel:
     ));
     let system = SYSTEM.replace("Copy Ren'Py markup", "Copy markup").replace("or [square brackets]", "or <angle brackets>");
     translate_lines(o, chat, &system, &UNITY_MARKUP, &[], None, &names, &mut cache, &save, &|_| {}, cancel)?;
+    let named = src.iter().filter(|t| t.collection.to_lowercase().contains("name"));
+    let keys: Vec<String> = named.flat_map(|t| t.entries.keys().map(|id| format!("{}#{id}", t.collection))).collect();
+    untag_names(&mut cache, keys.iter()); // the saved ones too: a run can stop before it gets here
     correct_unity_names(&mut cache, &sources, &listed_names(&o.game));
     let glossary: Vec<(String, String)> = src
         .iter()
@@ -1075,6 +1081,17 @@ static NO_MARKUP: LazyLock<Regex> = LazyLock::new(|| Regex::new("$^").unwrap());
 
 fn name_key(name: &str) -> String {
     format!("name:{name}")
+}
+
+/// Names without the `[Name]` tag VNTL was trained on, which it can answer a bare name in. One that
+/// only ends in a control code, as `Sword of \N[1]`, stays whole.
+fn untag_names<'a>(cache: &mut Cache, keys: impl Iterator<Item = &'a String>) {
+    for k in keys {
+        let Some(en) = cache.lines.get_mut(k) else { continue };
+        if let Some(bare) = en.strip_prefix('[').and_then(|n| n.strip_suffix(']')).filter(|n| !n.is_empty() && !n.contains(['[', ']'])) {
+            *en = bare.to_string();
+        }
+    }
 }
 
 /// A speaker in English: as the Characters list spells it, or as the model gave it. VNTL was trained
@@ -1432,6 +1449,7 @@ fn translate_rpgmaker(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), canc
         .replace("Copy Ren'Py markup exactly: everything inside {curly braces} or [square brackets] stays unchanged and in the same order. Never add new braces or brackets.",
                  "Copy control codes exactly: anything starting with a backslash, like \\C[1] or \\V[3], and %1, stays unchanged and in the same order. Never add new ones.");
     translate_labels(o, chat, &system, NAMES_HINT, &names, &mut cache, &save, cancel)?;
+    untag_names(&mut cache, chosen.iter().filter(|t| is_name(&t.place)).map(|t| &t.text));
     let glossary: Vec<(String, String)> = chosen
         .iter()
         .filter(|t| is_name(&t.place))
@@ -1445,9 +1463,9 @@ fn translate_rpgmaker(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), canc
     let system = with_notes(&system, &notes);
     log(format!("Character notes for the model: {}", work.join("characters.txt").display()));
     // a name corrected in the Characters list goes into the game too
-    for c in load_characters(&o.game).into_iter().filter(|c| !c.english.is_empty()) {
-        if let Some(en) = cache.lines.get_mut(&c.original) {
-            *en = c.english;
+    for (original, english) in listed_names(&o.game) {
+        if let Some(en) = cache.lines.get_mut(&original) {
+            *en = english;
         }
     }
     let written_as: HashMap<String, String> =
@@ -1639,6 +1657,40 @@ mod tests {
         assert_eq!(english_name(&HashMap::new(), &cache, "太郎").as_deref(), Some("Taro"));
         let listed = HashMap::from([("太郎".to_string(), "Tarou".to_string())]);
         assert_eq!(english_name(&listed, &cache, "太郎").as_deref(), Some("Tarou"));
+    }
+
+    #[test]
+    fn a_model_without_instructions_shortens_no_labels() {
+        struct Vntl;
+        impl Chat for Vntl {
+            fn chat(&self, _: &str, _: &str) -> R<String> {
+                Ok("1. Ok".into())
+            }
+            fn complete(&self, _: &str, _: f64) -> R<String> {
+                Ok("1. Ok".into())
+            }
+            fn read_image(&self, _: &[u8], _: &str) -> R<String> {
+                Ok("1. Ok".into())
+            }
+            fn model(&self) -> &str {
+                crate::llm::VN_MODEL
+            }
+        }
+        let ui = dump(json!({"blocks": [], "strings": [{"text": "設定", "kind": "ui"}]}));
+        let mut c = cache(json!({"strings": {"設定": "Configuration"}}));
+        fit_labels(&Vntl, "", &ui, &mut c, &|_| Ok(()), &|_| (), &AtomicBool::new(false)).unwrap();
+        assert!(c.fit.is_empty());
+    }
+
+    #[test]
+    fn a_tag_around_a_name_goes_and_a_control_code_stays() {
+        let mut cache = Cache::default();
+        for (jp, en) in [("太郎", "[Taro]"), ("剣", r"Sword of \N[1]"), ("二人", "[A] and [B]"), ("空", "[]")] {
+            cache.lines.insert(jp.to_string(), en.to_string());
+        }
+        let keys: Vec<String> = cache.lines.keys().cloned().collect();
+        untag_names(&mut cache, keys.iter());
+        assert_eq!(["太郎", "剣", "二人", "空"].map(|k| cache.lines[k].as_str()), ["Taro", r"Sword of \N[1]", "[A] and [B]", "[]"]);
     }
 
     #[test]

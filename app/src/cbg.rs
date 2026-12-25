@@ -160,7 +160,8 @@ pub fn decode(b: &[u8]) -> Option<(usize, usize, usize, Vec<u8>)> {
         return None;
     }
     let (w, h, bpp) = (half(b, 0x10)?, half(b, 0x12)?, word(b, 0x14)? as usize);
-    if w == 0 || h == 0 {
+    // no game's picture is near 8192x8192, and a damaged size could ask for gigabytes
+    if w == 0 || h == 0 || w * h > 1 << 26 {
         return None;
     }
     let px = if half(b, 0x2E)? == 2 { decode2(b, w, h, bpp)? } else { decode1(b, w, h, bpp)? };
@@ -513,6 +514,49 @@ mod tests {
     fn one_colour_has_a_tree_of_one_leaf_and_still_reads() {
         let px = [9, 9, 9, 255].repeat(20);
         assert_eq!(decode(&encode(5, 4, 32, &px)).unwrap().3, px);
+    }
+
+    #[test]
+    fn a_picture_too_big_to_be_one_is_refused() {
+        let mut b = encode(1, 1, 24, &[1, 2, 3, 255]);
+        b[0x10..0x14].copy_from_slice(&[0, 0x20, 1, 0x20]); // 8192x8193
+        b[0x14] = 8;
+        assert_eq!(decode(&b), None);
+    }
+
+    /// One block, worked out by hand: brightness runs down from left to right, the blue difference is
+    /// one step up, the red one is level, and all of it is a little see-through.
+    #[test]
+    fn a_version_2_picture_decodes() {
+        let mut table = [1u8; 128];
+        (table[1], table[64]) = (60, 64); // the steps of the first wave of brightness, and of flat colour
+        let mut raw = vec![0u8; 16 + 0xB0]; // how often each code comes up: flat values, then waves
+        (raw[0], raw[1]) = (1, 2); // "0": no bits follow; "1": one bit does
+        (raw[16], raw[16 + 0x10]) = (3, 1); // "1": the block ends; "0": the next wave, in one bit
+        let band = raw.len() as u32 + 8;
+        raw.extend(band.to_le_bytes());
+        raw.extend((band + 5).to_le_bytes());
+        raw.push(0); // a byte per 64 pixels across, not needed
+        raw.extend([0xC0, 1]); // 192 values
+        raw.push(0b0111_0000); // flat: "0", then "1" up, then "1" down
+        raw.push(0b0111_1000); // waves: "0" of 1, then "1" for each block's end
+        raw.extend(1u32.to_le_bytes()); // alpha follows:
+        raw.extend([0b10, 200]); // a byte as it is,
+        raw.extend((60u16 << 9 | 0x3F).to_le_bytes()); // then 63 copies of the one before
+
+        let mut key = 7u32;
+        let mut b = MAGIC.to_vec();
+        b.extend([8, 0, 8, 0, 32, 0, 0, 0]);
+        b.extend([0; 12]);
+        b.extend(key.to_le_bytes());
+        b.extend(128u32.to_le_bytes());
+        b.extend([table.iter().fold(0u8, |s, &c| s.wrapping_add(c)), table.iter().fold(0, |s, &c| s ^ c), 2, 0]);
+        b.extend(table.iter().map(|&c| c.wrapping_add(next_key(&mut key))));
+        b.extend(raw);
+
+        // 128 + 60 * √2 * cos((2x + 1) * π / 16) / 8 for brightness, then the usual JPEG colours
+        let row: Vec<u8> = [138u8, 136, 133, 130, 126, 122, 119, 117].iter().flat_map(|y| [y + 14, y - 3, *y, 200]).collect();
+        assert_eq!(decode(&b), Some((8, 8, 32, row.repeat(8))));
     }
 
     #[test]
