@@ -167,6 +167,22 @@ fn offers(engine: &str) -> EngineOptions {
     }
 }
 
+/// What the status line says for a game that can be translated, given the model server (`server` as the
+/// Model tab has it) and how many models it lists. Translate stays on in each case: it asks the server again.
+const READY: [&str; 3] = ["Ready to translate.", "Start Ollama, then press Translate.", "Get a model from Model Download first."];
+
+fn ready(server: i32, models: usize) -> &'static str {
+    match (server, models) {
+        (3, _) => READY[1],
+        (1, 0) => READY[2],
+        _ => READY[0],
+    }
+}
+
+fn show_ready(ui: &AppWindow) {
+    ui.set_status_text(ready(ui.get_server_state(), ui.get_models().row_count()).into());
+}
+
 /// `shown` is the folder the Characters list came from.
 fn detect_game(ui: &AppWindow, shown: &RefCell<PathBuf>) {
     // Explorer's "Copy as path" adds quotes, and no Windows path can hold one
@@ -194,8 +210,8 @@ fn detect_game(ui: &AppWindow, shown: &RefCell<PathBuf>) {
     ui.set_can_translate(ok);
     let status = ui.get_status_text();
     if ok && !ui.get_running() {
-        ui.set_status_text("Ready to translate.".into());
-    } else if !ok && (status == "Ready to translate." || status.starts_with("Done")) {
+        show_ready(ui);
+    } else if !ok && (READY.contains(&status.as_str()) || status.starts_with("Done")) {
         // only these spoke for the folder that was here: a download or a failure still has to be read
         ui.set_status_text("Pick a game folder to start.".into());
         clear_progress(ui);
@@ -373,28 +389,35 @@ fn refresh_models(ui: &AppWindow) {
     let id = LAST_REFRESH.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || {
         let result = list_models(&url);
-        let _ = weak.upgrade_in_event_loop(move |ui| match result {
-            _ if LAST_REFRESH.load(Ordering::Relaxed) != id => {}
-            Ok(ids) => {
-                let plural = if ids.len() == 1 { "" } else { "s" };
-                ui.set_server_text(format!("Connected  ·  {} model{plural} available", ids.len()).into());
-                ui.set_server_state(1);
-                show_offers(&ui, &ids);
-                // a new list resets both boxes to its first entry, so choose after setting it
-                let listed: Vec<SharedString> = ids.iter().map(|i| i.as_str().into()).collect();
-                ui.set_models(ModelRc::new(VecModel::from(listed)));
-                let known = |name: &str| ids.iter().any(|i| i == name);
-                ui.set_model(if known(&model) { model } else { ids.first().map_or("", |i| i.as_str()).into() });
-                // menu images need a model that can see; VNTL models only read text
-                let seeing = ids.iter().find(|i| !is_vntl(i)).map_or("", |i| i.as_str());
-                ui.set_vision_model(if known(&vision) && !is_vntl(&vision) { vision } else { seeing.into() });
-                let seeing: Vec<SharedString> = std::iter::once(ui.get_same_as_image()).chain(ids.iter().filter(|i| !is_vntl(i)).map(|i| i.as_str().into())).collect();
-                ui.set_reading_choices(ModelRc::new(VecModel::from(seeing)));
-                ui.set_reading_model(if known(&reading) && !is_vntl(&reading) { reading } else { SharedString::new() });
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if LAST_REFRESH.load(Ordering::Relaxed) != id {
+                return;
             }
-            Err(_) => {
-                ui.set_server_text(format!("Can't reach {url}").into());
-                ui.set_server_state(3);
+            match result {
+                Ok(ids) => {
+                    let plural = if ids.len() == 1 { "" } else { "s" };
+                    ui.set_server_text(format!("Connected  ·  {} model{plural} available", ids.len()).into());
+                    ui.set_server_state(1);
+                    show_offers(&ui, &ids);
+                    // a new list resets both boxes to its first entry, so choose after setting it
+                    let listed: Vec<SharedString> = ids.iter().map(|i| i.as_str().into()).collect();
+                    ui.set_models(ModelRc::new(VecModel::from(listed)));
+                    let known = |name: &str| ids.iter().any(|i| i == name);
+                    ui.set_model(if known(&model) { model } else { ids.first().map_or("", |i| i.as_str()).into() });
+                    // menu images need a model that can see; VNTL models only read text
+                    let seeing = ids.iter().find(|i| !is_vntl(i)).map_or("", |i| i.as_str());
+                    ui.set_vision_model(if known(&vision) && !is_vntl(&vision) { vision } else { seeing.into() });
+                    let seeing: Vec<SharedString> = std::iter::once(ui.get_same_as_image()).chain(ids.iter().filter(|i| !is_vntl(i)).map(|i| i.as_str().into())).collect();
+                    ui.set_reading_choices(ModelRc::new(VecModel::from(seeing)));
+                    ui.set_reading_model(if known(&reading) && !is_vntl(&reading) { reading } else { SharedString::new() });
+                }
+                Err(_) => {
+                    ui.set_server_text(format!("Can't reach {url}").into());
+                    ui.set_server_state(3);
+                }
+            }
+            if READY.contains(&ui.get_status_text().as_str()) {
+                show_ready(&ui);
             }
         });
     });
@@ -1253,6 +1276,14 @@ mod tests {
         assert_eq!(vision_chat(url, "gemma3:12b", "qwen2.5vl:7b").unwrap().model(), "gemma3:12b");
         assert_eq!(vision_chat(url, "", "qwen2.5vl:7b").unwrap().model(), "qwen2.5vl:7b");
         assert_eq!(vision_chat(url, "gemma3:12b", "").unwrap().model(), "gemma3:12b");
+    }
+
+    #[test]
+    fn a_picked_game_is_ready_only_with_a_server_and_a_model() {
+        assert_eq!(ready(0, 0), "Ready to translate.", "still looking for the server");
+        assert_eq!(ready(1, 2), "Ready to translate.");
+        assert_eq!(ready(1, 0), "Get a model from Model Download first.");
+        assert_eq!(ready(3, 2), "Start Ollama, then press Translate.", "the list is from before it stopped");
     }
 
     #[test]
