@@ -77,7 +77,7 @@ fn folded(text: &str, columns: usize) -> Vec<String> {
 fn post(ui: &AppWindow, lines: &[(&str, i32)]) {
     let model = ui.get_rows();
     let rows = model.as_any().downcast_ref::<VecModel<LogRow>>().expect("main sets a VecModel");
-    let number = rows.row_data(rows.row_count().wrapping_sub(1)).map_or(5, |last| last.number + 1); // >>1 to >>4 are the tabs
+    let number = rows.row_data(rows.row_count().wrapping_sub(1)).map_or(5, |last| last.number + 1); // >>1 to >>4 are the sticky's: three tabs and Model Download
     let columns = ui.get_log_columns().max(20) as usize;
     let mut time = SharedString::from(clock());
     for (text, kind) in lines {
@@ -301,7 +301,7 @@ fn show_characters(ui: &AppWindow, list: Vec<Character>) {
     ui.set_characters(ModelRc::new(VecModel::from(rows)));
 }
 
-/// The names the game's script links, for the Characters tab.
+/// The names the game's script links, for the Game Data tab.
 fn show_links(ui: &AppWindow, game: &Path) {
     let rows: Vec<LinkRow> = links(game).into_iter().map(|l| LinkRow { original: l.original.into(), name: l.name.into(), main: l.main.into(), broken: l.broken }).collect();
     ui.set_links(ModelRc::new(VecModel::from(rows)));
@@ -1025,7 +1025,7 @@ fn run_uninstall(quiet: bool) {
     if !quiet && !ask("Remove Kidoku from this PC? Games you translated keep their translation: use Remove translation in Kidoku first if you want them back in Japanese.") {
         return;
     }
-    let downloads = !quiet && ask("Also delete the text reader and fonts Kidoku downloaded? Models in Ollama stay either way.");
+    let downloads = !quiet && ask("Also delete Kidoku's own files? They are the text reader, fonts and inpainting model, your settings, and the menu corrections it remembers. Models in Ollama stay either way.");
     if let (false, Err(e)) = (quiet, vntl::setup::uninstall(&program, downloads)) {
         rfd::MessageDialog::new().set_title("Remove Kidoku").set_description(e).show();
     }
@@ -1341,7 +1341,7 @@ mod tests {
         for engine in ["kirikiri", "rpgmaker-2000/2003", "rpgmaker-xp/vx/ace"] {
             assert_eq!(offers(engine), EngineOptions { fit: true, ..Default::default() });
         }
-        // the engines read through translate_script have nothing to set
+        // These have more to set than the box's width.
         for engine in ["renpy", "unity", "liarsoft", "rpgmaker-mv/mz"] {
             assert_ne!(offers(engine), EngineOptions::default(), "{engine}");
         }

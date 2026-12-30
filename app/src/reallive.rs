@@ -1,6 +1,7 @@
 //! RealLive engine (SEEN.TXT, Gameexe.ini): scenarios of compiled code, LZ packed and XORed with a fixed
-//! mask. Text sits inside the code, so a new line moves everything after it: the code is walked whole,
-//! noting every jump, and rebuilt with the jumps put right.
+//! mask, and on newer compilers with a second key each game picks, worked out from the scenes. Text
+//! sits inside the code, so a new line moves everything after it: the code is walked whole, noting
+//! every jump, and rebuilt with the jumps put right. Gameexe.ini holds the menu and dialog words.
 
 use crate::code::{shown_strings, with_english, GAMEEXE};
 use crate::pipeline::Line;

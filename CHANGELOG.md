@@ -43,6 +43,9 @@ numbers don't follow [Semantic Versioning](https://semver.org): a small update c
   couldn't be repeated or removed.
 - **Game Data tab:** changes go to the game on screen, even while you type another folder. Characters you remove or
   rename during a run no longer come back.
+- **Removing Kidoku:** the question about deleting its files left out that your settings and the menu corrections it
+  remembers go too. It now says so.
+- **Fit text to the box:** the text reader's message asked for a PNG, though it takes JPEG as well.
 - **Accented letters**, as in Noël, came out as `?` on engines whose text format (Shift-JIS) lacks them. They now lose
   the accent.
 - **Names:** square brackets the VN model puts around a name no longer reach RPG Maker and Unity games.

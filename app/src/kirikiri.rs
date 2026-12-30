@@ -1,7 +1,7 @@
 //! KiriKiri engine (*.xp3, KAG scripts). Scripts are plain text, but each game names its own tags, so
 //! text is found by shape: what sits between tags, outside code blocks, with Japanese in it. Rows
 //! broken by hand become one message. New files go on the end of the archive and a new index after
-//! them, which leaves every other file where it was.
+//! them, which leaves every other file where it was. In .tjs files, the menus and dialogs change.
 
 use crate::pipeline::Line;
 use crate::text::{ascii_punctuation, sjis, text_units, wrap_words, JA};

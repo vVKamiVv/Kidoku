@@ -1,5 +1,5 @@
-//! Malie engine (malie.exe, malie.ini, one big data.dat): LIBP archives encrypted with a modified
-//! Camellia, each game with its own key, which is looked for in the game's own program.
+//! Malie engine (malie.exe, malie.ini, one big data.dat): LIBP archives, or the older LIBU, encrypted
+//! with a modified Camellia, each game with its own key, which is looked for in the game's own program.
 
 use crate::pipeline::Line;
 use crate::text::{wrap_words, JA};
@@ -209,7 +209,7 @@ impl Cipher {
 }
 
 /// The game's key, found by trying every place in its program: the 16 bytes of a key, or the 52 words
-/// of a finished table. `head` is the first block of the archive, which has to come out as LIBP.
+/// of a finished table. `head` is the first block of the archive, which has to come out as LIBP or LIBU.
 pub fn find_key(exe: &[u8], head: &[u8]) -> R<Cipher> {
     let opens = |c: &Cipher| {
         let mut b = [0u8; 16];
@@ -586,7 +586,7 @@ pub fn parts(m: &[u16]) -> Vec<Part> {
 }
 
 // shortcut: the box isn't known from the files, so this is what the game's longest lines suggest for
-// its 30 or so full-width characters; make it per game once one shows otherwise.
+// its 30 or so full-width characters; Fit text to the box replaces it where lines break wrong.
 const LINE_LETTERS: usize = 56;
 
 fn with_breaks(text: &str, width: usize) -> Vec<u16> {

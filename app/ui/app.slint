@@ -1,7 +1,7 @@
 // Kidoku - A VN translator: "Pixel Reply". One late-night forum thread on a 2px grid: the settings are the
-// opening posts >>1 to >>4, the log is the thread that follows them, the bottom bar is the reply box,
-// and the moon waxes from crescent to full as the run advances. Colours and sizes come from the
-// kit's theme-tokens.json. Hard edges only: no radius, gradient, blur or easing anywhere.
+// opening posts >>1 to >>3, the log is the thread that follows them, the bottom bar is the reply box,
+// and the moon waxes from crescent to full as the run advances. Colours come from `Theme`.
+// Hard edges only: no radius, gradient, blur or easing anywhere.
 
 export struct CharacterRow {
     original: string,
@@ -34,7 +34,7 @@ export struct OfferRow {
     gpu: string,
     note: string,
     installed: bool,
-    always: bool, // the app's own reader: there is nothing to pick, it is used once it's here
+    always: bool, // one of the app's own downloads: there is nothing to pick, it is used once it's here
 }
 
 // One row of the log. A translated line is one post in two rows, under one number.
@@ -793,7 +793,7 @@ component HitCounter inherits HorizontalLayout {
 
 // Comment overlay, created while running. It steps like a <marquee>, at the five redraws a second of
 // the window's Timer. Each lane moves at one speed, so its comments can never overlap, as long as
-// each stays narrower than its slot: at the smallest window five slots are 123px each.
+// each stays narrower than its slot: at the smallest window five slots are 150px each.
 component Lanes {
     in property <int> tick;
     in property <int> party; // redraws left of the finish moment: a faster round of applause that fades

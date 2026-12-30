@@ -1,7 +1,8 @@
 //! FVP engine (Favorite, *.hcb): one file of bytecode with text inline, so a longer line moves all
-//! that follows and every jump has to follow it. Nothing marks a string as text, so text is told by
-//! who receives it: the function most Japanese goes to, and functions that print what they're given.
-//! Strings compared, joined or stored are the game's own business and stay.
+//! that follows and every jump has to follow it. Nothing marks a string as text, so any Japanese a
+//! function is given counts, unless it holds a dot, as file names do. A function that prints only
+//! short strings is the name plate. Strings compared, joined or stored are the game's own business
+//! and stay.
 
 use crate::word;
 use crate::pipeline::Line;

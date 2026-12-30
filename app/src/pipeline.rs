@@ -32,12 +32,14 @@ pub struct Options {
     pub retranslate: bool,
     /// start over: set the saved translations aside and translate everything again
     pub fresh: bool,
-    /// a vision model, to read and translate text painted into menu images; it takes instructions,
-    /// so on RPG Maker it does the names and menu words too, and on Ren'Py when the main model is VNTL
+    /// a vision model, to read and translate text painted into menu images. It takes instructions, so
+    /// it works out genders too, does RPG Maker's names and menu words, and with a VNTL main model
+    /// Ren'Py's, and shortens long lines
     pub vision: Option<Box<dyn Chat + Send>>,
     /// repaint menu images, which needs `vision`
     pub images: bool,
-    /// Ren'Py: also paint English over text in artwork, which needs `vision` and the text reader
+    /// Ren'Py, and Unity with Yarn Spinner: also paint English over text in artwork, which needs
+    /// `vision` and the text reader
     pub art: bool,
     /// earlier lines a VNTL model sees: shared, so the slider can change it during a run
     pub history: Arc<AtomicUsize>,
@@ -784,9 +786,9 @@ fn unity_destination(t: &unity::Table, code: &str) -> bool {
     t.lang() == "ja" || t.lang() == code
 }
 
-/// Write cached Unity translations into the game. Returns a summary line.
 const NO_READER: &str = "Text over artwork needs the text reader, from Model Download.";
 
+/// Write cached Unity translations into the game. Returns a summary line.
 fn write_unity(game: &Path, lang: &str, cache: &Cache) -> R<String> {
     let Some(aa) = unity::addressables(game) else { return write_yarn(game, cache) };
     let tables = unity::read_tables(&aa)?;
@@ -1431,8 +1433,8 @@ fn shorten_descriptions(o: &Options, model: &dyn Chat, system: &str, chosen: &[&
     Ok(())
 }
 
-/// RPG Maker MV/MZ: names first, for the character notes, then the story, then the interface. With
-/// a file or label ("Map012", "Items") only that file is translated, which makes a quick sample.
+/// RPG Maker, every version: names first, for the character notes, then the story, then the interface.
+/// With a file or label ("Map012", "Items") only that file is translated, which makes a quick sample.
 fn translate_rpgmaker(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), cancel: &AtomicBool) -> R<()> {
     let log = |s: String| report(Event::Log(s));
     if o.reference.is_some() {
@@ -1530,8 +1532,8 @@ fn translate_rpgmaker(o: &Options, chat: &dyn Chat, report: &dyn Fn(Event), canc
     Ok(())
 }
 
-/// Who does Ren'Py's names, menus and labels: they are instructions, which VNTL doesn't take, so the
-/// other model if there is one.
+/// Who does Ren'Py's names, menus and labels, and shortens long lines: they are instructions, which
+/// VNTL doesn't take, so the other model if there is one.
 fn instruction_model<'a>(o: &'a Options, chat: &'a dyn Chat) -> &'a dyn Chat {
     match &o.vision {
         Some(model) if is_vntl(&o.model) => model.as_ref(),

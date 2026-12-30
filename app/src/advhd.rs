@@ -1,6 +1,7 @@
 //! AdvHD engine (WillPlus, Rio*.arc): compiled scripts with their text inline, so a longer line moves
 //! everything after it and every jump has to follow. That takes a walk over all the code, and a walk
 //! that doesn't end exactly on the script's last bytes means this game's version isn't one we know.
+//! Script.arc holds compiled Lua, where only the settings screen's sample lines change.
 
 use crate::word;
 use crate::pipeline::Line;

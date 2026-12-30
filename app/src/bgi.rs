@@ -1,5 +1,5 @@
-//! BGI/Ethornell engine (data*.arc, BURIKO ARC20 or the older PackFile): scripts packed with a keyed
-//! Huffman and LZ scheme.
+//! BGI/Ethornell engine (*.arc, BURIKO ARC20 or the older PackFile): scripts packed with a keyed
+//! Huffman and LZ scheme, the menus and dialogs of the system programs, and the menu pictures.
 //! Compiled code refers to strings by offset into a block at the end of the script, so new text can
 //! go on the end and only those offsets change.
 

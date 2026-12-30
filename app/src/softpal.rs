@@ -372,7 +372,7 @@ mod tests {
         op(code, SYSCALL, &[0x20002, 0]);
     }
 
-    /// Text at three offsets, code that says two lines, a wrapper function and a choice.
+    /// Text at five offsets, code that says two lines, a wrapper function and a choice.
     fn files() -> (Vec<u8>, Vec<u8>, Vec<u8>, [u32; 5]) {
         let mut text = b"$TEXT_LIST__\0\0\0\0".to_vec();
         let mut at = [0; 5];

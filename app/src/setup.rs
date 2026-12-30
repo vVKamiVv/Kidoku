@@ -138,8 +138,9 @@ pub fn install(from: &Path, choices: &Choices) -> R<PathBuf> {
     Ok(to)
 }
 
-/// Takes the shortcuts and the entry away and, if asked, what the app downloaded for itself. The
-/// program can't delete itself while it runs, so a small command does that just after it has closed.
+/// Takes the shortcuts and the entry away and, if asked, the app's own folder: its downloads, the
+/// settings and the label memory. The program can't delete itself while it runs, so a small command
+/// does that just after it has closed.
 /// Only our own file goes, and the folder only if that leaves it empty. Translations inside games
 /// aren't touched: they have Remove translation.
 pub fn uninstall(program: &Path, with_downloads: bool) -> R<()> {

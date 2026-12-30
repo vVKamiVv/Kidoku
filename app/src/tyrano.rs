@@ -201,7 +201,7 @@ impl Code {
 
 pub struct Game {
     store: Store,
-    /// `(where it is, script)`: a path in the folder or archive, or a zip entry's number.
+    /// `(where it is, script)`: a path in the folder or archive, or a zip entry's name.
     scripts: Vec<(String, Script)>,
     code: Vec<Code>,
 }

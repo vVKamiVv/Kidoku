@@ -303,7 +303,7 @@ pub(crate) fn extend_file(p: &Path, len: u64, old_head: &[u8], new_head: &[u8], 
     Ok(())
 }
 
-/// Where the app keeps what it downloads for itself.
+/// Where the app keeps its own files: what it downloads, the settings and the label memory.
 pub(crate) fn app_folder(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("VN Translator").join(name)
 }

@@ -1,7 +1,8 @@
 //! Reads text in images with meikiocr's two small models: one finds the rows on a page, the other
 //! reads a row. They were trained on game text and run on the CPU through tract, so they take no GPU
 //! memory, give the same answer every time and can't invent a word the way a chat model can. They
-//! download once, on request, and whatever they can't read still goes to the image model.
+//! download once, on request. What they can't read goes to the image model, except on Ren'Py's
+//! pictures outside its interface folder.
 
 use crate::liar::Image;
 use crate::R;

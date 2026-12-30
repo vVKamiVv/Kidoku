@@ -1,7 +1,8 @@
 //! RPG Maker XP, VX and VX Ace keep the same data as MV, but in Ruby's Marshal format and usually in
 //! an encrypted archive. Marshal is read into the JSON shape rpgmaker.rs walks, with a second tree
 //! remembering where each string sits. Only strings that changed are spliced back, so everything
-//! else in a file stays byte for byte, object links included.
+//! else in a file stays byte for byte, object links included. In the Ruby scripts, only strings
+//! plainly shown on screen change.
 
 use crate::code::{shown_strings, with_english, RUBY};
 use crate::{original, replace_file, R};

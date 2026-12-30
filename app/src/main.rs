@@ -1,4 +1,4 @@
-//! Command line: vntl detect|extract|translate|write <game_dir> [options]. `vntl-gui` is the window.
+//! The command line, `vntl <command>`: see `Command` for them all. `vntl-gui` is the window.
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ struct Cli {
 enum Command {
     /// Show which engine a game uses
     Detect { game: PathBuf },
-    /// Dump the game's script to <game>/vntl_work/dump.json (Unity: list its string tables)
+    /// Read the game's script and count its lines (Ren'Py: dump it to <game>/vntl_work/dump.json; Unity: list its string tables)
     Extract { game: PathBuf },
     /// Translate (resumes where it left off) and install the translation
     Translate {
@@ -27,7 +27,7 @@ enum Command {
         /// only this Ren'Py label (scene)
         #[arg(long)]
         label: Option<String>,
-        /// only this script file, e.g. 10 for 10.rpyc
+        /// only this file: a Ren'Py script, e.g. 10 for 10.rpyc, or RPG Maker data, e.g. Map001
         #[arg(long)]
         file: Option<String>,
         /// language name for folders and official text; the model always writes English
@@ -53,7 +53,7 @@ enum Command {
         /// re-extract even if a dump exists
         #[arg(long)]
         redump: bool,
-        /// Unity: retranslate text the game already has in --lang (names still come from the game)
+        /// Unity, but not with Yarn Spinner: retranslate text the game already has in --lang (names still come from the game)
         #[arg(long)]
         retranslate: bool,
         /// start over: set the saved translations aside and translate everything again
@@ -68,7 +68,7 @@ enum Command {
         /// leave menu images alone, whatever --vision-model is
         #[arg(long)]
         no_images: bool,
-        /// Ren'Py: also paint English over text in artwork, which is slow and can look edited
+        /// Ren'Py, and Unity with Yarn Spinner: also paint English over text in artwork, which is slow and can look edited
         #[arg(long)]
         art: bool,
         /// earlier lines a VNTL model sees: more context, but slower

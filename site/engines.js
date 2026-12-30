@@ -1,4 +1,4 @@
-/* The 22 engines, from the table in Kidoku's README (0.2.1): what the app prints, name, what gets translated, menu images, worth knowing */
+/* The 22 engines, from the table in Kidoku's README: what the app prints, name, what gets translated, menu images, worth knowing */
 window.ENGINES = [
  ["renpy", "Ren'Py", "Dialogue, choices and interface text", "Buttons and labels on plain backgrounds, and text over artwork if you turn it on", "The game starts briefly so its script can be read"],
  ["unity", "Unity", "String tables, or Yarn Spinner lines, on-screen text, the game's own lists and text in its code", "Yarn Spinner games: text over artwork if you turn it on", "Games that use Unity's Localization package or Yarn Spinner only"],

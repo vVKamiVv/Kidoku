@@ -1,6 +1,7 @@
 //! Liar-soft engine (2000s games with scr.xfl full of compiled .gsc scripts): XFL archives and
 //! the string tables of GSC scripts. The bytecode refers to strings by index, so a table can be
-//! rebuilt with new text without touching the code.
+//! rebuilt with new text without touching the code. Its pictures (WCG, and LWG for screens of several)
+//! are read and written here too, and the game's program is patched to space English letters.
 
 use crate::text::{ascii_punctuation, decoded, sjis};
 use crate::{original, replace_file, R};

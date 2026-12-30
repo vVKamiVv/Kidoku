@@ -13,8 +13,8 @@ use crate::text::{text_units, JA};
 use crate::R;
 use std::path::{Path, PathBuf};
 
-/// Engines that break lines themselves and so have a width to set. YU-RIS and TyranoScript wrap on
-/// their own, Liar-soft measures its font, and Ren'Py and Unity lay their text out at run time.
+/// Engines whose lines the app breaks, so they need a width. YU-RIS and TyranoScript wrap on their
+/// own, Liar-soft's width comes from its font, and Ren'Py and Unity lay their text out at run time.
 pub const MEASURED: &[&str] = &[
     "rpgmaker-mv/mz", "rpgmaker-xp/vx/ace", "rpgmaker-2000/2003", "malie", "wolf-rpg", "siglusengine", "qlie", "reallive",
     "catsystem2", "majiro", "bgi", "advhd", "kirikiri", "artemis", "softpal", "fvp", "nscripter",
@@ -81,7 +81,7 @@ fn settled(saved: Fit, rows: &[String]) -> Fit {
     }
 }
 
-/// The Japanese rows of a screenshot, if the text reader finds a long one. Only PNG can be decoded here.
+/// The Japanese rows of a screenshot, if the text reader finds a long one.
 fn japanese_rows(image: &[u8]) -> Option<Vec<String>> {
     let img = read_picture(image).ok()?;
     let rows = Reader::open().ok()?.page(&img).ok()?;
@@ -99,7 +99,7 @@ pub fn calibrate(game: &Path, model: Option<&dyn Chat>, image: &[u8]) -> R<Strin
     let rows = match (japanese_rows(image), model) {
         (Some(rows), _) => rows,
         (None, Some(model)) => reading(&model.read_image(image, PROMPT)?),
-        (None, None) => return Err("The text reader only measures Japanese text in a PNG. For anything else, pick an image model on the Model tab.".into()),
+        (None, None) => return Err("The text reader only measures Japanese text. For anything else, pick an image model on the Model tab.".into()),
     };
     if !long_enough(&rows) {
         return Err("The model found no long row of text there. Use a screenshot of a long message that fills the box's width.".into());

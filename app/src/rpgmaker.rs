@@ -5,6 +5,8 @@
 //! command as line breaks, which the engine accepts, and it opens a new page by itself when a
 //! message runs past the box. Plugins' text is changed only where it is known to be text the player
 //! reads: much of what looks like text in a plugin is looked up by its exact Japanese.
+//!
+//! The older versions come through here too: `rgss` reads XP, VX and VX Ace, and `lcf` 2000 and 2003.
 
 use crate::{lcf, rgss};
 use crate::text::JA;

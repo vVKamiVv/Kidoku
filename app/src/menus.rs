@@ -1,5 +1,6 @@
 //! Text painted into a game's interface images: find it, have the local model read and translate
-//! it, repaint it in English. Only flat or transparent backgrounds qualify, so artwork is never touched.
+//! it, repaint it in English. Only flat or transparent backgrounds qualify, except for text over
+//! artwork (`translate_art`, `translate_unity_art`), which is a choice of its own and off by default.
 
 use crate::fonts::{self, Sample, SAMPLES};
 use crate::inpaint::{self, Painter};
@@ -1095,8 +1096,8 @@ impl<'a> Job<'a> {
     }
 
     /// The text reader's reading, or the image model's if it saw nothing, the label runs down, or
-    /// `vision_first` is set. English it can read is an answer too: most blocks are that, and the
-    /// model takes seconds each.
+    /// `vision_first` is set. With `reader_only`, a block it saw nothing in stays empty. English it
+    /// can read is an answer too: most blocks are that, and the model takes seconds each.
     fn read(&mut self, part: &Part, b: &Block, scale: usize) -> R<String> {
         if self.vision_first {
             // tiny lettering, as an 8 px label on a colour picker, is read as made-up words unless shown larger
@@ -2743,7 +2744,7 @@ pub fn translate_rpgmaker_menus(game: &Path, vision: &dyn Chat, report: &dyn Fn(
     let mut job = Job::new(game, vision, report, cancel)?;
     let key = rpgmaker::image_key(game)?;
     let paths = rpgmaker::interface_images(game);
-    // shortcut: nothing taller than a button, because full screens are artwork, as for Ren'Py
+    // shortcut: nothing taller than a button, because full screens are artwork
     let mut parts = Vec::new();
     for (i, path) in paths.iter().enumerate() {
         let Some(img) = rpgmaker::read_image(path, &key).ok().and_then(|d| button_image(&d)) else { continue };

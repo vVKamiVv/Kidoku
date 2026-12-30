@@ -1,5 +1,6 @@
 //! Ren'Py: reading a game's script through its own engine, and writing a standard
-//! Ren'Py translation (game/tl/<lang>/vntl_*.rpy). Original files are never modified.
+//! Ren'Py translation (game/tl/<lang>/vntl_*.rpy). Original files are never modified. What every
+//! engine shares is here too: `detect`, `SUPPORTED` and the `Cache` of translations.
 
 use crate::text::*;
 use crate::R;
@@ -95,7 +96,7 @@ pub struct Assign {
     pub code: String,
 }
 
-/// Translation progress, saved after every batch (same format as the Python version's cache).
+/// Translation progress, saved after every batch.
 #[derive(Serialize, Deserialize, Default)]
 pub struct Cache {
     #[serde(default)]
@@ -328,8 +329,6 @@ pub fn save_json<T: Serialize>(path: &Path, data: &T) -> R<()> {
 
 // ---------- the MC's name and similar variables ----------
 
-/// {var: [japanese literals]} for [var]s that can hold a Japanese value, e.g. the MC's
-/// name with its default/fallback. Player-typed names are never in this list.
 /// Names that are one character, as {other name: main name}, from how a script names its speakers.
 /// A code with a suffix is its base code in another guise, as `kd_q` is `kd` and `ym2` is `ym`. A
 /// numbered name variable belongs with its base too, as `pc2` does with `pc`, and so does the speaker
@@ -354,6 +353,8 @@ pub fn aliases(dump: &Dump) -> HashMap<String, String> {
     out
 }
 
+/// {var: [japanese literals]} for [var]s that can hold a Japanese value, e.g. the MC's
+/// name with its default/fallback. Player-typed names are never in this list.
 pub fn name_vars(dump: &Dump) -> IndexMap<String, Vec<String>> {
     static QUOTED: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r#"["']([^"']+)["']"#).unwrap());
